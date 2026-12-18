@@ -1137,6 +1137,7 @@ if(GS_BUILD_APP)
             "${PROJECT_SOURCE_DIR}/src/app/windows/GlobalHotkeysPlatform.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/windows/McpServerPlatform.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/windows/NearbyWindows.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/PlatformInputBridge.cpp"
         )
     elseif(UNIX AND NOT APPLE)
         target_sources(gs_app_tests PRIVATE
@@ -1146,7 +1147,11 @@ if(GS_BUILD_APP)
             "${PROJECT_SOURCE_DIR}/src/app/linux/GlobalHotkeysPlatform.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/linux/McpServerPlatform.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/linux/NearbyWindows.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/PlatformInputBridge.cpp"
         )
+        if(TARGET gs_wayland_input_protocols)
+            target_link_libraries(gs_app_tests PRIVATE gs_wayland_input_protocols)
+        endif()
     endif()
     target_sources(gs_app_tests PRIVATE
         unit/app/AcceptanceEditorTests.cpp

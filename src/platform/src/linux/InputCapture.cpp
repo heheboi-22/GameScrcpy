@@ -113,6 +113,20 @@ void InputCapture::post(std::function<void()> task)
     m_impl->cv.notify_one();
 }
 
+void InputCapture::feedKey(const RawKey& raw, Microseconds now)
+{
+    if (!m_impl)
+        return;
+    post([impl = m_impl.get(), raw, now] { impl->handler.key(raw, now); });
+}
+
+void InputCapture::feedMouse(const RawMouse& report, Microseconds now)
+{
+    if (!m_impl)
+        return;
+    post([impl = m_impl.get(), report, now] { impl->handler.mouse(report, now); });
+}
+
 void InputCapture::setCaptureTarget(std::uintptr_t /*window*/)
 {
 }

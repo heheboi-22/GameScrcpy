@@ -644,6 +644,7 @@ if(WIN32)
         windows/McpServerPlatform.cpp
         windows/NativeWindowEvents.cpp
         windows/NearbyWindows.cpp
+        windows/PlatformInputBridge.cpp
     )
 elseif(UNIX AND NOT APPLE)
     target_sources(GameScrcpy PRIVATE
@@ -655,7 +656,46 @@ elseif(UNIX AND NOT APPLE)
         linux/McpServerPlatform.cpp
         linux/NativeWindowEvents.cpp
         linux/NearbyWindows.cpp
+        linux/PlatformInputBridge.cpp
     )
+    find_package(PkgConfig QUIET)
+    find_program(GS_WAYLAND_SCANNER wayland-scanner)
+    if(PkgConfig_FOUND AND GS_WAYLAND_SCANNER)
+        pkg_check_modules(GS_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+        pkg_get_variable(GS_WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+    endif()
+    set(GS_WL_PC_XML "${GS_WAYLAND_PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
+    set(GS_WL_RP_XML "${GS_WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml")
+    if(TARGET PkgConfig::GS_WAYLAND_CLIENT AND EXISTS "${GS_WL_PC_XML}" AND EXISTS "${GS_WL_RP_XML}")
+        set(GS_WL_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+        file(MAKE_DIRECTORY "${GS_WL_OUT_DIR}")
+        set(GS_WL_PC_H "${GS_WL_OUT_DIR}/pointer-constraints-unstable-v1-client-protocol.h")
+        set(GS_WL_PC_C "${GS_WL_OUT_DIR}/pointer-constraints-unstable-v1-protocol.c")
+        set(GS_WL_RP_H "${GS_WL_OUT_DIR}/relative-pointer-unstable-v1-client-protocol.h")
+        set(GS_WL_RP_C "${GS_WL_OUT_DIR}/relative-pointer-unstable-v1-protocol.c")
+        add_custom_command(
+            OUTPUT "${GS_WL_PC_H}" "${GS_WL_PC_C}"
+            COMMAND "${GS_WAYLAND_SCANNER}" client-header "${GS_WL_PC_XML}" "${GS_WL_PC_H}"
+            COMMAND "${GS_WAYLAND_SCANNER}" private-code "${GS_WL_PC_XML}" "${GS_WL_PC_C}"
+            DEPENDS "${GS_WL_PC_XML}"
+            COMMENT "Generating Wayland pointer-constraints protocol"
+        )
+        add_custom_command(
+            OUTPUT "${GS_WL_RP_H}" "${GS_WL_RP_C}"
+            COMMAND "${GS_WAYLAND_SCANNER}" client-header "${GS_WL_RP_XML}" "${GS_WL_RP_H}"
+            COMMAND "${GS_WAYLAND_SCANNER}" private-code "${GS_WL_RP_XML}" "${GS_WL_RP_C}"
+            DEPENDS "${GS_WL_RP_XML}"
+            COMMENT "Generating Wayland relative-pointer protocol"
+        )
+        add_library(gs_wayland_input_protocols STATIC
+            "${GS_WL_PC_H}" "${GS_WL_PC_C}"
+            "${GS_WL_RP_H}" "${GS_WL_RP_C}"
+        )
+        target_include_directories(gs_wayland_input_protocols PUBLIC "${GS_WL_OUT_DIR}")
+        target_link_libraries(gs_wayland_input_protocols PUBLIC PkgConfig::GS_WAYLAND_CLIENT Qt6::GuiPrivate)
+        target_compile_definitions(gs_wayland_input_protocols INTERFACE GS_HAS_WAYLAND_INPUT=1)
+        target_link_libraries(GameScrcpy PRIVATE gs_wayland_input_protocols)
+    endif()
 endif()
 
 add_library(gs_profile_templates OBJECT)

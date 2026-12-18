@@ -565,6 +565,16 @@ void InputCapture::post(std::function<void()> task)
     SetEvent(m_impl->wakeEvent);
 }
 
+void InputCapture::feedKey(const RawKey& raw, Microseconds now)
+{
+    post([impl = m_impl.get(), raw, now] { impl->handler.key(raw, now); });
+}
+
+void InputCapture::feedMouse(const RawMouse& report, Microseconds now)
+{
+    post([impl = m_impl.get(), report, now] { impl->handler.mouse(report, now); });
+}
+
 void InputCapture::setCaptureTarget(std::uintptr_t window)
 {
     post([impl = m_impl.get(), window] {

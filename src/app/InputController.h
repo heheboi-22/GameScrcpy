@@ -2,6 +2,7 @@
 
 #include "ControlChannel.h"
 #include "InputHost.h"
+#include "PlatformInputBridge.h"
 #include "SyncGroups.h"
 
 #include <gs/input/Profile.h>
@@ -111,6 +112,7 @@ private:
     std::map<const ControlChannel*, QString> m_serials;
     InputHost m_host;
     platform::InputCapture m_capture;
+    PlatformInputBridge m_platformInput;
     QString m_target;
     std::shared_ptr<ControlChannel> m_channel;
     std::uintptr_t m_window = 0;

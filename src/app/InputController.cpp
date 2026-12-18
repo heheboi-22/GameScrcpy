@@ -59,6 +59,7 @@ InputController::InputController(QObject* parent)
                           this,
                           [this, on] {
                               if (std::exchange(m_peeking, on) != on) {
+                                  m_platformInput.setPointerLocked(m_engaged && m_locked && !m_peeking);
                                   emit cursorPeekChanged(on);
                               }
                           },
@@ -103,6 +104,7 @@ InputController::InputController(QObject* parent)
                           Qt::QueuedConnection);
                   }})
     , m_capture(m_host)
+    , m_platformInput(m_capture)
 {
     m_host.setScreenWake([this] {
         post([](InputHost& host, Microseconds now) { host.screenChanged(now); });
@@ -549,6 +551,7 @@ void InputController::lockChanged(bool locked)
         return;
     }
     m_locked = locked;
+    m_platformInput.setPointerLocked(m_engaged && m_locked && !m_peeking);
     emit cameraLockChanged(locked);
 }
 
@@ -564,7 +567,9 @@ void InputController::apply()
     if (window != m_captureWindow) {
         m_captureWindow = window;
         m_capture.setCaptureTarget(window);
+        m_platformInput.setCaptureTarget(window);
     }
+    m_platformInput.setPointerLocked(m_engaged && m_locked && !m_peeking);
 }
 
 }

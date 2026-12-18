@@ -79,6 +79,8 @@ public:
     [[nodiscard]] static Microseconds now() noexcept;
 
     void post(std::function<void()> task);
+    void feedKey(const RawKey& raw, Microseconds now);
+    void feedMouse(const RawMouse& report, Microseconds now);
     void setCaptureTarget(std::uintptr_t window);
     void rumble(std::uint16_t low, std::uint16_t high, std::uint32_t durationMs);
     void rumbleTriggers(std::uint16_t left, std::uint16_t right, std::uint32_t durationMs);
