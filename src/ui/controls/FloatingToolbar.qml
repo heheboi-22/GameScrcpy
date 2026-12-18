@@ -41,7 +41,7 @@ Item {
     }
 
     implicitWidth: row.implicitWidth + 2 * Theme.size.capsulePadding
-    implicitHeight: Theme.size.capsule
+    implicitHeight: toolbar.flat ? Theme.size.mirrorTitle : Theme.size.capsule
     opacity: internal.revealed ? 1 : 0
     visible: internal.revealed || opacity > 0
 
@@ -142,7 +142,7 @@ Item {
     Item {
         anchors.fill: parent
         transform: Translate {
-            y: (toolbar.opacity - 1) * (Theme.space.xs + Theme.space.xxs)
+            y: toolbar.flat ? 0 : (toolbar.opacity - 1) * (Theme.space.xs + Theme.space.xxs)
         }
 
         GlassPanel {

@@ -45,8 +45,16 @@ Item {
     readonly property real titleStatusWidth: titleBarItem.menuButton.visible
                                              ? titleBarItem.menuButton.width + Theme.space.sm + Theme.space.xxs : 0
     readonly property int pinnedBarHeight: titleBarItem.titleHeight
-    readonly property real capsuleRoom: overlay.width * Theme.size.capsuleShare
-    readonly property real capsuleDrop: (Theme.size.capsule - Theme.size.capsuleButton) / 2 + Theme.size.capsuleDrop
+    readonly property bool toolbarInTitleBar: !fullScreen && !editing && !mini
+    readonly property real titleToolbarLeftMin: Theme.size.mirrorTitleLead + Theme.size.icon + Theme.space.md
+    readonly property real titleToolbarRight: Math.max(titleToolbarLeftMin,
+                                                       overlay.width - captionsWidth - titleStatusWidth - Theme.space.sm)
+    readonly property real capsuleRoom: toolbarInTitleBar
+                                        ? Math.max(0, titleToolbarRight - titleToolbarLeftMin)
+                                        : overlay.width * Theme.size.capsuleShare
+    readonly property real capsuleDrop: toolbarInTitleBar
+                                        ? (Theme.size.mirrorTitle - Theme.size.capsuleButton) / 2 + Theme.space.xs
+                                        : (Theme.size.capsule - Theme.size.capsuleButton) / 2 + Theme.size.capsuleDrop
     property bool keymap: true
     property bool cameraLocked: false
     property bool crosshair: false
@@ -1101,9 +1109,12 @@ Item {
         live: overlay.liveControls
         aiming: overlay.aimingControls
         picture: overlay.pictureRect
-        shown: overlay.hintsShown && !overlay.mini && overlay.playing && !floatingToolbar.menuOpen
-        restingOpacity: overlay.hintOpacityForced >= 0 ? overlay.hintOpacityForced
-                                                        : AppSettings.values["keymap.hintOpacity"] / 100
+        shown: overlay.hintsShown && !overlay.mini && overlay.playing && (!floatingToolbar.menuOpen || keymapMenu.visible)
+        liveOpacity: menuHintOpacitySlider.pressed
+        restingOpacity: menuHintOpacitySlider.pressed
+                        ? menuHintOpacitySlider.shownValue / 100
+                        : overlay.hintOpacityForced >= 0 ? overlay.hintOpacityForced
+                                                         : AppSettings.values["keymap.hintOpacity"] / 100
         revealed: overlay.hintsRevealed
         intro: AppSettings.values["keymap.hintIntro"] !== false
         introDuration: AppSettings.values["keymap.hintIntroMs"]
@@ -1227,7 +1238,7 @@ Item {
         width: overlay.pictureRect.width
         height: overlay.pictureRect.height
         color: Theme.glass.popoverDim
-        opacity: floatingToolbar.menuOpen && floatingToolbar.visible && !overlay.noPicture ? 1 : 0
+        opacity: floatingToolbar.menuOpen && !keymapMenu.visible && floatingToolbar.visible && !overlay.noPicture ? 1 : 0
         visible: opacity > 0
 
         Behavior on opacity {
@@ -1275,6 +1286,7 @@ Item {
                                                                              || overlay.titleFixed)))
         fullScreen: overlay.fullScreen
         menuShown: !overlay.editing && !overlay.captureCard
+        centerLeft: overlay.toolbarInTitleBar && floatingToolbar.visible ? floatingToolbar.x : -1
         iconName: overlay.captureCard ? "monplay" : "phone"
         name: {
             const title = overlay.Window.window !== null ? overlay.Window.window.title : ""
@@ -1306,9 +1318,12 @@ Item {
 
         visible: !overlay.mini && !overlay.editing && (floatingToolbar.shown || opacity > 0)
 
-        x: Math.max(Theme.space.xs, (overlay.width - width) / 2)
-        y: (overlay.fullScreen ? 0 : titleBarItem.height) + Theme.size.capsuleTop
-        flat: false
+        x: overlay.toolbarInTitleBar
+           ? Math.max(overlay.titleToolbarLeftMin,
+                      Math.min((overlay.width - width) / 2, overlay.titleToolbarRight - width))
+           : Math.max(Theme.space.xs, (overlay.width - width) / 2)
+        y: overlay.toolbarInTitleBar ? 0 : (overlay.fullScreen ? 0 : titleBarItem.height) + Theme.size.capsuleTop
+        flat: overlay.toolbarInTitleBar
         readonly property bool menuOpen: keymapMenu.visible || rotateMenu.visible || turnMenu.visible
                                          || captureTurnMenu.visible || volumePanel.visible || moreMenu.visible
                                          || tasksMenu.visible || panelsMenu.visible || widgetLibrary.visible
@@ -1516,6 +1531,78 @@ Item {
                     chosen: keymapCommand.checked
                     text: qsTr("Key mapping on")
                     onTriggered: keymapCommand.trigger()
+                }
+
+                MenuItem {
+                    objectName: "keymapHintsItem"
+                    enabled: hintsCommand.enabled
+                    toggle: true
+                    chosen: hintsCommand.checked
+                    text: qsTr("Show key hints")
+                    onTriggered: hintsCommand.trigger()
+                }
+
+                Item {
+                    id: keymapHintOpacityItem
+
+                    objectName: "keymapHintOpacityItem"
+                    visible: AppSettings.values["keymap.hints"] !== false
+                    implicitWidth: Theme.size.profileMenu - 2 * Theme.size.menuPadding
+                    implicitHeight: visible ? hintOpacityColumn.implicitHeight + Theme.space.xs + Theme.space.sm : 0
+                    height: implicitHeight
+
+                    Column {
+                        id: hintOpacityColumn
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.size.menuItemPadding
+                        anchors.rightMargin: Theme.size.menuItemPadding
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space.xxs
+
+                        Item {
+                            width: parent.width
+                            implicitHeight: Math.max(hintOpacityTitle.implicitHeight, hintOpacityValue.implicitHeight)
+
+                            Text {
+                                id: hintOpacityTitle
+
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: qsTr("Opacity")
+                                font: Theme.type.micro.font
+                                color: Theme.colors.textSecondary
+                            }
+
+                            Text {
+                                id: hintOpacityValue
+
+                                objectName: "menuHintOpacityValue"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: Math.round(menuHintOpacitySlider.shownValue) + "%"
+                                font: Theme.type.micro.font
+                                color: Theme.colors.textTertiary
+                            }
+                        }
+
+                        Slider {
+                            id: menuHintOpacitySlider
+
+                            objectName: "menuHintOpacity"
+                            width: parent.width
+                            from: 10
+                            to: 100
+                            stepSize: 5
+                            showValue: false
+                            value: AppSettings.values["keymap.hintOpacity"]
+                            Accessible.name: qsTr("Opacity")
+                            onValueEdited: next => AppSettings.setValue("keymap.hintOpacity", Math.round(next))
+                        }
+                    }
                 }
 
                 MenuSeparator {

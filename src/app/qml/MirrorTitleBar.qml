@@ -16,6 +16,8 @@ Item {
     property bool shown: true
     property bool fullScreen: false
     property bool menuShown: true
+    property real centerLeft: -1
+    readonly property real leadLimit: centerLeft >= 0 ? Math.min(moreButton.x, centerLeft) : moreButton.x
     readonly property int titleHeight: Theme.size.mirrorTitle
     readonly property alias minimizeButton: minimizeCaption
     readonly property alias maximizeButton: maximizeCaption
@@ -88,7 +90,9 @@ Item {
 
             objectName: "mirrorTitleName"
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, Math.max(0, moreButton.x - lead.x - Theme.space.xxl - detailText.implicitWidth))
+            width: Math.min(implicitWidth,
+                            Math.max(0, bar.leadLimit - lead.x - Theme.space.xxl
+                                        - (detailText.visible ? detailText.implicitWidth : 0)))
             textFormat: Text.PlainText
             text: bar.name
             elide: Text.ElideRight
@@ -101,8 +105,8 @@ Item {
 
             objectName: "mirrorTitleDetail"
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, Math.max(0, moreButton.x - lead.x - nameText.width - Theme.space.xxl))
-            visible: bar.detail !== ""
+            width: Math.min(implicitWidth, Math.max(0, bar.leadLimit - lead.x - nameText.width - Theme.space.xxl))
+            visible: bar.detail !== "" && bar.centerLeft < 0
             textFormat: Text.PlainText
             text: bar.detail
             elide: Text.ElideRight

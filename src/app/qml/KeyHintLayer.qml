@@ -23,6 +23,7 @@ Item {
                                                                          && hint.conflict === true)
                                                                  .map(hint => hint.conflictGroup ?? -1)
     property real restingOpacity: 0.6
+    property bool liveOpacity: false
     property bool revealed: false
     property bool intro: true
     property int introDuration: Theme.motion.hintIntro
@@ -302,6 +303,8 @@ Item {
     onIntroKeyChanged: internal.introduce()
 
     Behavior on opacity {
+        enabled: !hintLayer.liveOpacity
+
         NumberAnimation {
             duration: Theme.motion.slow
             easing.type: Easing.BezierSpline
