@@ -3,6 +3,7 @@
 #include "gs/platform/InputCapture.h"
 #include "gs/platform/Thread.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +19,9 @@ struct InputCapture::Impl {
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<std::function<void()>> tasks;
+    RawMouse pendingMotion{};
+    Microseconds pendingMotionTime{0};
+    bool hasPendingMotion = false;
     std::atomic<bool> stop{false};
     std::atomic<bool> started{false};
     std::atomic<bool> waiting{false};
@@ -40,31 +44,47 @@ struct InputCapture::Impl {
             thread.join();
     }
 
+    void flushPendingMotionLocked()
+    {
+        if (!hasPendingMotion)
+            return;
+        const RawMouse motion = pendingMotion;
+        const Microseconds motionTime = pendingMotionTime;
+        pendingMotion = {};
+        hasPendingMotion = false;
+        tasks.push_back([this, motion, motionTime] { handler.mouse(motion, motionTime); });
+    }
+
     void run()
     {
         setCurrentThreadName("gs-input");
         while (!stop.load(std::memory_order_acquire)) {
             std::deque<std::function<void()>> pending;
+            bool hadMotion = false;
+            RawMouse motion{};
+            Microseconds motionTime{0};
             {
                 std::unique_lock lock(mutex);
-                if (tasks.empty()) {
+                if (tasks.empty() && !hasPendingMotion) {
                     const auto next = handler.nextWakeup();
-                    waiting.store(true, std::memory_order_release);
-                    if (next) {
-                        const auto nowUs = InputCapture::now();
-                        const auto delta = (*next > nowUs) ? (*next - nowUs) : Microseconds{0};
-                        const auto waitFor = delta < pollInterval ? delta : pollInterval;
+                    const auto nowUs = InputCapture::now();
+                    if (!next || *next > nowUs) {
+                        waiting.store(next.has_value(), std::memory_order_release);
+                        const auto waitFor = next ? std::min(*next - nowUs, pollInterval) : pollInterval;
                         cv.wait_for(lock, waitFor, [this] {
-                            return stop.load(std::memory_order_acquire) || !tasks.empty();
+                            return stop.load(std::memory_order_acquire) || !tasks.empty() || hasPendingMotion;
                         });
-                    } else {
-                        cv.wait_for(lock, pollInterval, [this] {
-                            return stop.load(std::memory_order_acquire) || !tasks.empty();
-                        });
+                        waiting.store(false, std::memory_order_release);
                     }
-                    waiting.store(false, std::memory_order_release);
                 }
                 pending.swap(tasks);
+                if (hasPendingMotion) {
+                    motion = pendingMotion;
+                    motionTime = pendingMotionTime;
+                    pendingMotion = {};
+                    hasPendingMotion = false;
+                    hadMotion = true;
+                }
             }
             if (stop.load(std::memory_order_acquire))
                 break;
@@ -72,8 +92,14 @@ struct InputCapture::Impl {
                 if (task)
                     task();
             }
-            const auto nowUs = InputCapture::now();
-            if (const auto next = handler.nextWakeup(); next && *next <= nowUs) {
+            if (hadMotion) {
+                handler.mouse(motion, motionTime);
+            }
+            for (int wakes = 0; wakes < 8; ++wakes) {
+                const auto nowUs = InputCapture::now();
+                const auto next = handler.nextWakeup();
+                if (!next || *next > nowUs)
+                    break;
                 handler.wake(nowUs);
             }
         }
@@ -108,6 +134,7 @@ void InputCapture::post(std::function<void()> task)
         return;
     {
         std::lock_guard lock(m_impl->mutex);
+        m_impl->flushPendingMotionLocked();
         m_impl->tasks.push_back(std::move(task));
     }
     m_impl->cv.notify_one();
@@ -124,6 +151,25 @@ void InputCapture::feedMouse(const RawMouse& report, Microseconds now)
 {
     if (!m_impl)
         return;
+    const bool pureMotion = report.buttonFlags == 0 && report.buttonData == 0;
+    if (pureMotion) {
+        if (report.dx == 0 && report.dy == 0 && report.subDx == 0.0 && report.subDy == 0.0)
+            return;
+        bool shouldNotify = false;
+        {
+            std::lock_guard lock(m_impl->mutex);
+            shouldNotify = !m_impl->hasPendingMotion;
+            m_impl->pendingMotion.dx += report.dx;
+            m_impl->pendingMotion.dy += report.dy;
+            m_impl->pendingMotion.subDx += report.subDx;
+            m_impl->pendingMotion.subDy += report.subDy;
+            m_impl->pendingMotionTime = now;
+            m_impl->hasPendingMotion = true;
+        }
+        if (shouldNotify)
+            m_impl->cv.notify_one();
+        return;
+    }
     post([impl = m_impl.get(), report, now] { impl->handler.mouse(report, now); });
 }
 

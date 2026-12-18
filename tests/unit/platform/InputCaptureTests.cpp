@@ -32,7 +32,13 @@ class Recorder final : public InputHandler
 {
 public:
     void key(const RawKey&, Microseconds) override { keys.fetch_add(1); }
-    void mouse(const RawMouse&, Microseconds) override { mice.fetch_add(1); }
+    void mouse(const RawMouse& report, Microseconds) override
+    {
+        mice.fetch_add(1);
+        const std::scoped_lock lock(mutex);
+        mouseReports.push_back(report);
+        changed.notify_all();
+    }
     void gamepad(const PadState&, Microseconds) override { pads.fetch_add(1); }
 
     void resync(Microseconds now) override
@@ -77,6 +83,7 @@ public:
     std::optional<Microseconds> due;
     std::vector<Microseconds> wakes;
     std::vector<Microseconds> resyncs;
+    std::vector<RawMouse> mouseReports;
 };
 
 #ifdef _WIN32
@@ -227,3 +234,38 @@ TEST_CASE("the foreground watcher hooks foreground changes and unhooks on destru
     CHECK(again.started());
     CHECK(calls == 0);
 }
+
+#ifndef _WIN32
+TEST_CASE("feedMouse preserves sub-pixel deltas and orders motion before button events")
+{
+    Recorder recorder;
+    InputCapture capture(recorder);
+    REQUIRE(capture.started());
+
+    std::atomic<bool> releaseGate{false};
+    std::atomic<bool> gateEntered{false};
+    capture.post([&] {
+        gateEntered.store(true, std::memory_order_release);
+        while (!releaseGate.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    });
+    REQUIRE(eventually([&] { return gateEntered.load(std::memory_order_acquire); }));
+
+    const Microseconds t0 = InputCapture::now();
+    capture.feedMouse(RawMouse{0, 0, 0, 0, 0.25, -0.5}, t0);
+    capture.feedMouse(RawMouse{1, 0, 0, 0, 0.5, -0.25}, t0 + Microseconds{500});
+    capture.feedMouse(RawMouse{0, 0, 0x0001, 0}, t0 + Microseconds{1000});
+    releaseGate.store(true, std::memory_order_release);
+
+    REQUIRE(recorder.waitFor(2000ms, [&] { return recorder.mouseReports.size() == 2; }));
+    const std::scoped_lock lock(recorder.mutex);
+    REQUIRE(recorder.mouseReports.size() == 2);
+    CHECK(recorder.mouseReports[0].dx == 1);
+    CHECK(recorder.mouseReports[0].dy == 0);
+    CHECK(recorder.mouseReports[0].subDx == doctest::Approx(0.75));
+    CHECK(recorder.mouseReports[0].subDy == doctest::Approx(-0.75));
+    CHECK(recorder.mouseReports[0].buttonFlags == 0);
+    CHECK(recorder.mouseReports[1].buttonFlags == 0x0001);
+}
+#endif

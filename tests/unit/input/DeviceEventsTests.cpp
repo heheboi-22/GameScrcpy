@@ -184,6 +184,18 @@ TEST_CASE("mouse reports become motion, button edges and one pulse per wheel not
           std::vector<DeviceEvent>{down("Mouse.WheelRight"), up("Mouse.WheelRight")});
     CHECK(listOf(decoder.decode({.buttonFlags = rawmouse::kHorizontalWheel, .buttonData = -120})) ==
           std::vector<DeviceEvent>{down("Mouse.WheelLeft"), up("Mouse.WheelLeft")});
+
+    const auto subOnly = listOf(decoder.decode({.subDx = 0.25, .subDy = -0.5}));
+    REQUIRE(subOnly.size() == 1);
+    CHECK(subOnly[0].source == source("Mouse.Move"));
+    CHECK(subOnly[0].action == DeviceAction::Motion);
+    CHECK(subOnly[0].value.x == doctest::Approx(0.25));
+    CHECK(subOnly[0].value.y == doctest::Approx(-0.5));
+
+    const auto combined = listOf(decoder.decode({.dx = 2, .dy = -1, .subDx = 0.75, .subDy = -0.25}));
+    REQUIRE(combined.size() == 1);
+    CHECK(combined[0].value.x == doctest::Approx(2.75));
+    CHECK(combined[0].value.y == doctest::Approx(-1.25));
 }
 
 TEST_CASE("gamepad states become button edges, trigger presses with hysteresis and normalized sticks (ADR-0069)")

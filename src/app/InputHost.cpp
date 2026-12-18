@@ -1174,8 +1174,12 @@ void InputHost::key(const platform::RawKey& raw, Microseconds now)
 
 void InputHost::mouse(const platform::RawMouse& report, Microseconds now)
 {
-    const input::MouseDecoder::Events events = m_mouse.decode(
-        {.dx = report.dx, .dy = report.dy, .buttonFlags = report.buttonFlags, .buttonData = report.buttonData});
+    const input::MouseDecoder::Events events = m_mouse.decode({.dx = report.dx,
+                                                               .dy = report.dy,
+                                                               .buttonFlags = report.buttonFlags,
+                                                               .buttonData = report.buttonData,
+                                                               .subDx = report.subDx,
+                                                               .subDy = report.subDy});
     if (m_heldMouse == 0) {
         deliverAll(events, now);
         return;

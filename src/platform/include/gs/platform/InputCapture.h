@@ -24,6 +24,8 @@ struct RawMouse {
     std::int32_t dy = 0;
     std::uint16_t buttonFlags = 0;
     std::int16_t buttonData = 0;
+    double subDx = 0.0;
+    double subDy = 0.0;
 
     friend bool operator==(const RawMouse&, const RawMouse&) = default;
 };

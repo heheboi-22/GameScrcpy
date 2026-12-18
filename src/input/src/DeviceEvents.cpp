@@ -238,9 +238,10 @@ std::optional<DeviceEvent> KeyboardDecoder::decode(std::uint16_t makeCode, bool 
 MouseDecoder::Events MouseDecoder::decode(const MouseReport& report)
 {
     Events events;
-    if (report.dx != 0 || report.dy != 0) {
-        events.push_back(
-            {mouse(kMouseMove), DeviceAction::Motion, {static_cast<double>(report.dx), static_cast<double>(report.dy)}});
+    const double dx = static_cast<double>(report.dx) + report.subDx;
+    const double dy = static_cast<double>(report.dy) + report.subDy;
+    if (dx != 0.0 || dy != 0.0) {
+        events.push_back({mouse(kMouseMove), DeviceAction::Motion, {dx, dy}});
     }
     for (const MouseButton& button : kMouseButtons) {
         if ((report.buttonFlags & button.down) != 0) {

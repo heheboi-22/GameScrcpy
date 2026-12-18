@@ -14,7 +14,6 @@
 #include <QWheelEvent>
 #include <QWindow>
 
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -156,8 +155,6 @@ struct PlatformInputBridge::Impl final : public QObject {
     zwp_relative_pointer_manager_v1* relativeManager = nullptr;
     zwp_locked_pointer_v1* lockedPointer = nullptr;
     zwp_relative_pointer_v1* relativePointer = nullptr;
-    double remX = 0.0;
-    double remY = 0.0;
 #endif
 
     explicit Impl(platform::InputCapture& cap)
@@ -220,14 +217,10 @@ struct PlatformInputBridge::Impl final : public QObject {
         if (!self->pointerLocked || self->targetWindow == 0) {
             return;
         }
-        self->remX += wl_fixed_to_double(dxUnaccel);
-        self->remY += wl_fixed_to_double(dyUnaccel);
-        const auto ix = static_cast<std::int32_t>(std::trunc(self->remX));
-        const auto iy = static_cast<std::int32_t>(std::trunc(self->remY));
-        self->remX -= static_cast<double>(ix);
-        self->remY -= static_cast<double>(iy);
-        if (ix != 0 || iy != 0) {
-            self->capture.feedMouse(platform::RawMouse{ix, iy, 0, 0}, platform::InputCapture::now());
+        const double dx = wl_fixed_to_double(dxUnaccel);
+        const double dy = wl_fixed_to_double(dyUnaccel);
+        if (dx != 0.0 || dy != 0.0) {
+            self->capture.feedMouse(platform::RawMouse{0, 0, 0, 0, dx, dy}, platform::InputCapture::now());
         }
     }
 
@@ -271,8 +264,6 @@ struct PlatformInputBridge::Impl final : public QObject {
             zwp_locked_pointer_v1_destroy(lockedPointer);
             lockedPointer = nullptr;
         }
-        remX = 0.0;
-        remY = 0.0;
         if (wlDisplay != nullptr) {
             wl_display_flush(wlDisplay);
         }
@@ -373,7 +364,7 @@ struct PlatformInputBridge::Impl final : public QObject {
         if (type == QEvent::MouseMove && pointerLocked) {
 #if defined(GS_HAS_WAYLAND_INPUT)
             if (relativePointer != nullptr) {
-                return false;
+                return true;
             }
 #endif
             if (warping) {
