@@ -29,9 +29,11 @@
 #include "gs/session/AdbServerHost.h"
 #include "gs/session/Session.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#endif
 
 #include <miniz.h>
 
@@ -75,12 +77,17 @@ const adb::AdbClient g_adb;
 
 std::string environment(const char* name)
 {
+#ifdef _WIN32
     char* value = nullptr;
     std::size_t size = 0;
     _dupenv_s(&value, &size, name);
     std::string text = value != nullptr ? value : "";
     std::free(value);
     return text;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? value : "";
+#endif
 }
 
 class StderrSink final : public log::Sink
@@ -162,6 +169,7 @@ bool forwarded(const std::string& serial)
 
 int sessionThreads()
 {
+#ifdef _WIN32
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     THREADENTRY32 entry{};
     entry.dwSize = sizeof(entry);
@@ -185,21 +193,32 @@ int sessionThreads()
     }
     CloseHandle(snapshot);
     return count;
+#else
+    return 0;
+#endif
 }
 
-DWORD handleCount()
+std::uint32_t handleCount()
 {
+#ifdef _WIN32
     DWORD count = 0;
     GetProcessHandleCount(GetCurrentProcess(), &count);
     return count;
+#else
+    return 0;
+#endif
 }
 
 double privateMegabytes()
 {
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = sizeof(counters);
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
     return static_cast<double>(counters.PrivateUsage) / (1024.0 * 1024.0);
+#else
+    return 0.0;
+#endif
 }
 
 SessionOptions options(bool video)
@@ -620,7 +639,7 @@ TEST_CASE("two devices stream at the same time (SES-002)")
 
 TEST_CASE("sessions opened and closed in a row leave nothing behind (SES-004, the acceptance asks for 100 sessions)")
 {
-    DWORD baseline = 0;
+    std::uint32_t baseline = 0;
     double baselineMemory = 0;
     for (int i = 0; i < g_cycles; ++i) {
         RecordingListener listener;

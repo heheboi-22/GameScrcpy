@@ -1,16 +1,13 @@
 #include "gs/media/VideoDecoder.h"
 
+#include "HwDecoderBackend.h"
 #include "PendingArrivals.h"
 
 #include "gs/base/Log.h"
 
-#include <d3d11_4.h>
-#include <wrl/client.h>
-
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/hwcontext_d3d11va.h>
 }
 
 #include <bit>
@@ -27,9 +24,6 @@ namespace gs::media {
 
 namespace {
 
-using Microsoft::WRL::ComPtr;
-
-constexpr int kSurfacesHeldAfterDecoding = 5;
 constexpr int kHardwareFailuresBeforeSoftware = 2;
 constexpr std::string_view kLog = "video";
 
@@ -66,54 +60,6 @@ const AVCodec* findDecoder(protocol::VideoCodec codec, bool hardware)
     return nullptr;
 }
 
-AVBufferRef* createDeviceContext(ID3D11Device* device)
-{
-    AVBufferRef* context = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
-    if (context == nullptr) {
-        return nullptr;
-    }
-    auto* hardwareContext = reinterpret_cast<AVHWDeviceContext*>(context->data);
-    device->AddRef();
-    static_cast<AVD3D11VADeviceContext*>(hardwareContext->hwctx)->device = device;
-    if (av_hwdevice_ctx_init(context) < 0) {
-        av_buffer_unref(&context);
-    }
-    return context;
-}
-
-bool useSampleableSurfaces(AVCodecContext* context)
-{
-    AVBufferRef* frames = nullptr;
-    if (avcodec_get_hw_frames_parameters(context, context->hw_device_ctx, AV_PIX_FMT_D3D11, &frames) < 0) {
-        return false;
-    }
-    auto* framesContext = reinterpret_cast<AVHWFramesContext*>(frames->data);
-    static_cast<AVD3D11VAFramesContext*>(framesContext->hwctx)->BindFlags |= D3D11_BIND_SHADER_RESOURCE;
-    framesContext->initial_pool_size += kSurfacesHeldAfterDecoding;
-    if (av_hwframe_ctx_init(frames) < 0) {
-        av_buffer_unref(&frames);
-        return false;
-    }
-    av_buffer_unref(&context->hw_frames_ctx);
-    context->hw_frames_ctx = frames;
-    return true;
-}
-
-AVPixelFormat chooseFormat(AVCodecContext* context, const AVPixelFormat* formats)
-{
-    for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format) {
-        if (*format == AV_PIX_FMT_D3D11 && useSampleableSurfaces(context)) {
-            return AV_PIX_FMT_D3D11;
-        }
-    }
-    return avcodec_default_get_format(context, formats);
-}
-
-void releaseOwner(void* opaque, std::uint8_t*)
-{
-    delete static_cast<std::shared_ptr<void>*>(opaque);
-}
-
 void applyColor(AVFrame& frame, VideoColor color) noexcept
 {
     switch (color.matrix) {
@@ -137,33 +83,12 @@ VideoFrame VideoFrame::adopt(AVFrame* frame, std::uint16_t session, std::int64_t
     return VideoFrame(frame, session, receivedUs);
 }
 
-VideoFrame VideoFrame::wrapTexture(ID3D11Texture2D* texture, unsigned slice, int width, int height,
+VideoFrame VideoFrame::wrapTexture(NativeGpuTexture texture, unsigned slice, int width, int height,
                                    std::shared_ptr<void> owner, std::int64_t ptsUs, std::uint16_t session,
                                    std::int64_t receivedUs, VideoColor color)
 {
-    if (texture == nullptr || width <= 0 || height <= 0) {
-        return {};
-    }
-    AVFrame* frame = av_frame_alloc();
-    if (frame == nullptr) {
-        return {};
-    }
-    auto* holder = new std::shared_ptr<void>(std::move(owner));
-    frame->buf[0] = av_buffer_create(reinterpret_cast<std::uint8_t*>(texture), sizeof(texture), releaseOwner, holder,
-                                     AV_BUFFER_FLAG_READONLY);
-    if (frame->buf[0] == nullptr) {
-        delete holder;
-        av_frame_free(&frame);
-        return {};
-    }
-    frame->format = AV_PIX_FMT_D3D11;
-    frame->width = width;
-    frame->height = height;
-    frame->data[0] = reinterpret_cast<std::uint8_t*>(texture);
-    frame->data[1] = reinterpret_cast<std::uint8_t*>(static_cast<std::intptr_t>(slice));
-    frame->pts = ptsUs;
-    applyColor(*frame, color);
-    return VideoFrame(frame, session, receivedUs);
+    return detail::wrapHardwareTexture(texture, slice, width, height, std::move(owner), ptsUs, session, receivedUs,
+                                       color);
 }
 
 VideoFrame VideoFrame::copyNv12(const std::uint8_t* luma, std::ptrdiff_t lumaPitch, const std::uint8_t* chroma,
@@ -254,7 +179,7 @@ struct VideoDecoder::State {
         }
         if (onGpu) {
             context->hw_device_ctx = av_buffer_ref(hardwareDevice);
-            context->get_format = chooseFormat;
+            context->get_format = detail::chooseHardwareFormat;
         }
         if (const int opened = avcodec_open2(context, codec, nullptr); opened < 0) {
             close();
@@ -419,7 +344,7 @@ struct VideoDecoder::State {
             if (received < 0) {
                 return makeUnexpected(failed("decoding", received));
             }
-            hardware = frame->format == AV_PIX_FMT_D3D11;
+            hardware = detail::isHardwarePixelFormat(frame->format);
             if (reported != hardware) {
                 reported = hardware;
                 if (hardware) {
@@ -498,7 +423,7 @@ VideoFrame::~VideoFrame()
 
 bool VideoFrame::hardware() const noexcept
 {
-    return m_frame != nullptr && m_frame->format == AV_PIX_FMT_D3D11;
+    return m_frame != nullptr && detail::isHardwarePixelFormat(m_frame->format);
 }
 
 int VideoFrame::width() const noexcept
@@ -524,19 +449,14 @@ VideoFrame VideoFrame::share() const
     return VideoFrame(av_frame_clone(m_frame), m_session, m_receivedUs);
 }
 
-VideoDecoder::VideoDecoder(ID3D11Device* device, VideoDecoderOptions options)
+VideoDecoder::VideoDecoder(NativeGpuDevice device, VideoDecoderOptions options)
     : m_state(std::make_unique<State>(options))
 {
     m_thread.detach();
     if (device == nullptr) {
         return;
     }
-    ComPtr<ID3D11DeviceContext> immediate;
-    device->GetImmediateContext(&immediate);
-    if (ComPtr<ID3D11Multithread> multithread; SUCCEEDED(immediate.As(&multithread))) {
-        multithread->SetMultithreadProtected(TRUE);
-    }
-    m_state->hardwareDevice = createDeviceContext(device);
+    m_state->hardwareDevice = detail::createHardwareDeviceContext(device);
 }
 
 VideoDecoder::~VideoDecoder() = default;

@@ -169,13 +169,6 @@ SoundHead& soundHead(const Section& section) noexcept
     return *std::launder(reinterpret_cast<SoundHead*>(section.data()));
 }
 
-void closeHandle(HANDLE handle) noexcept
-{
-    if (handle != nullptr) {
-        CloseHandle(handle);
-    }
-}
-
 }
 
 Section::~Section()
@@ -184,7 +177,7 @@ Section::~Section()
 }
 
 Section::Section(Section&& other) noexcept
-    : m_handle(std::exchange(other.m_handle, nullptr))
+    : m_handle(std::exchange(other.m_handle, kInvalidHandle))
     , m_view(std::exchange(other.m_view, nullptr))
     , m_size(std::exchange(other.m_size, 0))
 {
@@ -194,7 +187,7 @@ Section& Section::operator=(Section&& other) noexcept
 {
     if (this != &other) {
         close();
-        m_handle = std::exchange(other.m_handle, nullptr);
+        m_handle = std::exchange(other.m_handle, kInvalidHandle);
         m_view = std::exchange(other.m_view, nullptr);
         m_size = std::exchange(other.m_size, 0);
     }
@@ -203,40 +196,28 @@ Section& Section::operator=(Section&& other) noexcept
 
 void Section::close() noexcept
 {
-    if (m_view != nullptr) {
-        UnmapViewOfFile(m_view);
-        m_view = nullptr;
-    }
-    closeHandle(std::exchange(m_handle, nullptr));
+    closeSharedMemory(m_handle, m_view, m_size);
     m_size = 0;
 }
 
 std::optional<Section> Section::make(std::size_t bytes)
 {
     Section made;
-    const auto wide = static_cast<std::uint64_t>(bytes);
-    made.m_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(wide >> 32U),
-                                       static_cast<DWORD>(wide & 0xFFFFFFFFU), nullptr);
-    if (made.m_handle == nullptr) {
-        return std::nullopt;
-    }
-    made.m_view = MapViewOfFile(made.m_handle, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
-    if (made.m_view == nullptr) {
+    if (!createSharedMemory(bytes, made.m_handle, made.m_view)) {
         return std::nullopt;
     }
     made.m_size = bytes;
     return made;
 }
 
-std::optional<Section> Section::adopt(HANDLE handle, std::size_t bytes)
+std::optional<Section> Section::adopt(IpcHandle handle, std::size_t bytes)
 {
-    if (handle == nullptr) {
+    if (!validHandle(handle)) {
         return std::nullopt;
     }
     Section made;
     made.m_handle = handle;
-    made.m_view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
-    if (made.m_view == nullptr) {
+    if (!openSharedMemory(handle, bytes, false, made.m_view)) {
         return std::nullopt;
     }
     made.m_size = bytes;
@@ -268,7 +249,7 @@ std::shared_ptr<FrameRing> FrameRing::make(std::size_t capacity)
     return std::shared_ptr<FrameRing>(new FrameRing(std::move(*section), capacity));
 }
 
-std::shared_ptr<FrameRing> FrameRing::adopt(HANDLE handle, std::size_t capacity)
+std::shared_ptr<FrameRing> FrameRing::adopt(IpcHandle handle, std::size_t capacity)
 {
     if (capacity == 0 || capacity > kMostFrameCapacity) {
         closeHandle(handle);
@@ -389,7 +370,7 @@ std::shared_ptr<SoundRing> SoundRing::make(std::size_t capacity)
     return std::shared_ptr<SoundRing>(new SoundRing(std::move(*section), capacity));
 }
 
-std::shared_ptr<SoundRing> SoundRing::adopt(HANDLE handle, std::size_t capacity)
+std::shared_ptr<SoundRing> SoundRing::adopt(IpcHandle handle, std::size_t capacity)
 {
     if (capacity < kLeastSoundCapacity || capacity > kSoundRingBytes || (capacity & (capacity - 1)) != 0) {
         closeHandle(handle);
@@ -499,33 +480,30 @@ std::optional<SoundBlock> SoundRing::read()
     return block;
 }
 
-StreamBox::StreamBox(std::uint64_t id, HANDLE wake, Hooks hooks)
+StreamBox::StreamBox(std::uint64_t id, IpcHandle wake, Hooks hooks)
     : m_id(id)
-    , m_wake(wake != nullptr ? wake : CreateEventW(nullptr, FALSE, FALSE, nullptr))
+    , m_wake(validHandle(wake) ? wake : createWakeEvent())
     , m_hooks(std::move(hooks))
 {
 }
 
 StreamBox::~StreamBox()
 {
-    closeHandle(m_wake);
+    closeWakeEvent(m_wake);
 }
 
 bool StreamBox::wait(const std::stop_token& stop)
 {
-    if (m_wake == nullptr) {
+    if (!validHandle(m_wake)) {
         return false;
     }
-    const HANDLE wake = m_wake;
-    const std::stop_callback wakeUp(stop, [wake] { SetEvent(wake); });
     {
         const std::scoped_lock lock(m_mutex);
         if (m_ended) {
             return !stop.stop_requested();
         }
     }
-    WaitForSingleObject(wake, INFINITE);
-    return !stop.stop_requested();
+    return waitWakeEventOrStop(m_wake, stop);
 }
 
 std::optional<FrameView> StreamBox::frame()
@@ -598,7 +576,7 @@ Written StreamBox::writeFrame(const FrameView& frame)
     if (!ring->write(frame)) {
         return Written::Refused;
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
     return Written::Yes;
 }
 
@@ -633,7 +611,7 @@ Written StreamBox::writeSound(const SoundView& sound)
             log::warning("ext", "extension stream {}: the sound ring is full, so sound is being dropped", m_id);
         }
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
     return Written::Yes;
 }
 
@@ -649,7 +627,7 @@ void StreamBox::adoptFrames(std::shared_ptr<FrameRing> ring)
         }
         m_frames = std::move(ring);
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
 }
 
 void StreamBox::adoptSounds(std::shared_ptr<SoundRing> ring)
@@ -658,7 +636,7 @@ void StreamBox::adoptSounds(std::shared_ptr<SoundRing> ring)
         const std::scoped_lock lock(m_mutex);
         m_sounds = std::move(ring);
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
 }
 
 void StreamBox::end(const std::string& why)
@@ -680,16 +658,14 @@ void StreamBox::finish(const std::string& why, bool tell)
         }
         m_ended = why.empty() ? std::string("the source stopped") : why;
     }
-    if (m_wake != nullptr) {
-        SetEvent(m_wake);
-    }
+    signalWakeEvent(m_wake);
     if (tell && m_hooks.ended) {
         m_hooks.ended(why);
     }
 }
 
 SinkBox::SinkBox(std::uint64_t id, SinkStart start, std::shared_ptr<FrameRing> frames, std::shared_ptr<SoundRing> sounds,
-                 HANDLE wake) noexcept
+                 IpcHandle wake) noexcept
     : m_id(id)
     , m_start(std::move(start))
     , m_frames(std::move(frames))
@@ -700,7 +676,7 @@ SinkBox::SinkBox(std::uint64_t id, SinkStart start, std::shared_ptr<FrameRing> f
 
 SinkBox::~SinkBox()
 {
-    closeHandle(m_wake);
+    closeWakeEvent(m_wake);
 }
 
 std::shared_ptr<SinkBox> SinkBox::make(std::uint64_t id, const SinkStart& start)
@@ -719,18 +695,18 @@ std::shared_ptr<SinkBox> SinkBox::make(std::uint64_t id, const SinkStart& start)
             return nullptr;
         }
     }
-    const HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (wake == nullptr) {
+    const IpcHandle wake = createWakeEvent();
+    if (!validHandle(wake)) {
         return nullptr;
     }
     return std::shared_ptr<SinkBox>(new SinkBox(id, start, std::move(frames), std::move(sounds), wake));
 }
 
-std::shared_ptr<SinkBox> SinkBox::adopt(std::uint64_t id, const SinkStart& start, HANDLE frames, HANDLE sounds,
-                                        HANDLE wake)
+std::shared_ptr<SinkBox> SinkBox::adopt(std::uint64_t id, const SinkStart& start, IpcHandle frames, IpcHandle sounds,
+                                        IpcHandle wake)
 {
     std::shared_ptr<FrameRing> pictures;
-    bool good = wake != nullptr;
+    bool good = validHandle(wake);
     if (start.width > 0 && start.height > 0) {
         pictures = FrameRing::adopt(frames, packedBytes(PixelFormat::Bgra, start.width, start.height));
         good = good && pictures != nullptr;
@@ -745,7 +721,7 @@ std::shared_ptr<SinkBox> SinkBox::adopt(std::uint64_t id, const SinkStart& start
         closeHandle(sounds);
     }
     if (!good) {
-        closeHandle(wake);
+        closeWakeEvent(wake);
         return nullptr;
     }
     return std::shared_ptr<SinkBox>(new SinkBox(id, start, std::move(pictures), std::move(sound), wake));
@@ -763,7 +739,7 @@ bool SinkBox::frame(const FrameView& frame)
             return false;
         }
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
     return true;
 }
 
@@ -776,7 +752,7 @@ bool SinkBox::sound(const SoundView& sound)
         const std::scoped_lock writing(m_soundsWriting);
         static_cast<void>(m_sounds->write(sound));
     }
-    SetEvent(m_wake);
+    signalWakeEvent(m_wake);
     return true;
 }
 
@@ -788,19 +764,16 @@ std::optional<std::string> SinkBox::ended() const
 
 bool SinkBox::wait(const std::stop_token& stop)
 {
-    if (m_wake == nullptr) {
+    if (!validHandle(m_wake)) {
         return false;
     }
-    const HANDLE wake = m_wake;
-    const std::stop_callback wakeUp(stop, [wake] { SetEvent(wake); });
     {
         const std::scoped_lock lock(m_mutex);
         if (m_ended) {
             return !stop.stop_requested();
         }
     }
-    WaitForSingleObject(wake, INFINITE);
-    return !stop.stop_requested();
+    return waitWakeEventOrStop(m_wake, stop);
 }
 
 std::optional<FrameView> SinkBox::nextFrame()
@@ -830,9 +803,7 @@ void SinkBox::end(const std::string& why)
         m_ended = why.empty() ? std::string("the sink stopped") : why;
         tell = m_tell;
     }
-    if (m_wake != nullptr) {
-        SetEvent(m_wake);
-    }
+    signalWakeEvent(m_wake);
     if (tell) {
         tell(why);
     }

@@ -1,12 +1,13 @@
 #pragma once
 
+#include "gs/media/GpuHandle.h"
+
 #include <memory>
 #include <optional>
 #include <span>
 #include <vector>
 
 struct AVFrame;
-struct ID3D11Device;
 
 namespace gs::media {
 
@@ -32,7 +33,7 @@ struct LumaReading {
 class LumaSampler
 {
 public:
-    explicit LumaSampler(ID3D11Device* device = nullptr);
+    explicit LumaSampler(NativeGpuDevice device = nullptr);
     ~LumaSampler();
     LumaSampler(const LumaSampler&) = delete;
     LumaSampler& operator=(const LumaSampler&) = delete;

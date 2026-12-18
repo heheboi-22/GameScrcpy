@@ -13,14 +13,18 @@ if(MSVC)
 endif()
 
 if(GS_ENABLE_ASAN)
-    if(NOT MSVC)
-        message(FATAL_ERROR "GS_ENABLE_ASAN is only wired up for MSVC")
+    if(MSVC)
+        add_compile_options(/fsanitize=address)
+        add_link_options(/INCREMENTAL:NO)
+        foreach(lang IN ITEMS C CXX)
+            string(REPLACE "/RTC1" "" CMAKE_${lang}_FLAGS_DEBUG "${CMAKE_${lang}_FLAGS_DEBUG}")
+        endforeach()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address)
+    else()
+        message(FATAL_ERROR "GS_ENABLE_ASAN is only wired up for MSVC, GCC, and Clang")
     endif()
-    add_compile_options(/fsanitize=address)
-    add_link_options(/INCREMENTAL:NO)
-    foreach(lang IN ITEMS C CXX)
-        string(REPLACE "/RTC1" "" CMAKE_${lang}_FLAGS_DEBUG "${CMAKE_${lang}_FLAGS_DEBUG}")
-    endforeach()
 endif()
 
 function(gs_apply_compiler_policy target)
@@ -53,6 +57,16 @@ function(gs_apply_compiler_policy target)
             UNICODE
             _UNICODE
         )
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE
+            -Wall
+            -Wextra
+            -Wno-unused-parameter
+            -Wno-missing-field-initializers
+        )
+        if(GS_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
     endif()
 endfunction()
 

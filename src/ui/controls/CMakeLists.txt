@@ -15,6 +15,7 @@ qt_add_qml_module(gs_ui_controls
     SOURCES
         BackdropClock.cpp
         BackdropClock.h
+        BackdropClockPlatform.h
         ChildOrder.cpp
         ChildOrder.h
         FrostSource.cpp
@@ -115,5 +116,12 @@ qt_add_shaders(gs_ui_controls "gs_ui_controls_shaders"
         shaders/glint.frag
         shaders/softshadow.frag
 )
-target_link_libraries(gs_ui_controls PRIVATE Qt6::QuickTemplates2 dwmapi gdi32 user32)
+target_include_directories(gs_ui_controls PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if(WIN32)
+    target_sources(gs_ui_controls PRIVATE windows/BackdropClockPlatform.cpp)
+    target_link_libraries(gs_ui_controls PRIVATE Qt6::QuickTemplates2 dwmapi gdi32 user32)
+elseif(UNIX AND NOT APPLE)
+    target_sources(gs_ui_controls PRIVATE linux/BackdropClockPlatform.cpp)
+    target_link_libraries(gs_ui_controls PRIVATE Qt6::QuickTemplates2)
+endif()
 gs_apply_compiler_policy(gs_ui_controls)

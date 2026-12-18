@@ -8,6 +8,8 @@
 #if defined(_WIN32)
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentThread();
 extern "C" __declspec(dllimport) int __stdcall QueryThreadCycleTime(void* thread, unsigned long long* cycles);
+#else
+#include <time.h>
 #endif
 
 namespace gs::testing {
@@ -63,7 +65,11 @@ private:
         }
         return static_cast<std::uint64_t>(counted);
 #else
-        return 0;
+        struct timespec ts {};
+        if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
+            return 0;
+        }
+        return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
 #endif
     }
 

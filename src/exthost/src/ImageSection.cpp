@@ -4,12 +4,7 @@ namespace gs::exthost::detail {
 
 ImageSection::~ImageSection()
 {
-    if (m_view != nullptr) {
-        UnmapViewOfFile(m_view);
-    }
-    if (m_mapping != nullptr) {
-        CloseHandle(m_mapping);
-    }
+    closeSharedMemory(m_mapping, m_view, static_cast<std::size_t>(m_bytes));
 }
 
 std::shared_ptr<ImageSection> ImageSection::create(std::uint64_t bytes)
@@ -19,28 +14,21 @@ std::shared_ptr<ImageSection> ImageSection::create(std::uint64_t bytes)
     }
     const std::uint64_t total = (bytes + kImageSectionStep - 1) / kImageSectionStep * kImageSectionStep;
     auto made = std::make_shared<ImageSection>();
-    made->m_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(total >> 32),
-                                         static_cast<DWORD>(total & 0xFFFFFFFFU), nullptr);
-    if (made->m_mapping == nullptr) {
-        return nullptr;
-    }
-    made->m_view = MapViewOfFile(made->m_mapping, FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(total));
-    if (made->m_view == nullptr) {
+    if (!createSharedMemory(static_cast<std::size_t>(total), made->m_mapping, made->m_view)) {
         return nullptr;
     }
     made->m_bytes = total;
     return made;
 }
 
-std::shared_ptr<ImageSection> ImageSection::open(HANDLE mapping, std::uint64_t bytes)
+std::shared_ptr<ImageSection> ImageSection::open(IpcHandle mapping, std::uint64_t bytes)
 {
     auto made = std::make_shared<ImageSection>();
     made->m_mapping = mapping;
-    if (mapping == nullptr || bytes == 0 || bytes > kMostImageSectionBytes) {
+    if (!validHandle(mapping) || bytes == 0 || bytes > kMostImageSectionBytes) {
         return nullptr;
     }
-    made->m_view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(bytes));
-    if (made->m_view == nullptr) {
+    if (!openSharedMemory(mapping, static_cast<std::size_t>(bytes), true, made->m_view)) {
         return nullptr;
     }
     made->m_bytes = bytes;

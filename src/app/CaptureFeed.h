@@ -4,6 +4,7 @@
 #include <gs/capture/CropDetector.h>
 #include <gs/media/AudioPlayer.h>
 #include <gs/media/FrameSnapshot.h>
+#include <gs/media/GpuHandle.h>
 #include <gs/media/Thumbnailer.h>
 #include <gs/render/FrameSlot.h>
 #include <gs/render/FrameTaps.h>
@@ -22,8 +23,6 @@
 #include <span>
 #include <string>
 #include <vector>
-
-struct ID3D11Device;
 
 namespace gs::capture {
 class AudioCapture;
@@ -55,7 +54,7 @@ public:
     using Listener = std::function<void(CaptureEvent event)>;
     using Clock = std::chrono::steady_clock;
 
-    CaptureFeed(ID3D11Device* device, std::unique_ptr<capture::CaptureSource> source);
+    CaptureFeed(media::NativeGpuDevice device, std::unique_ptr<capture::CaptureSource> source);
     ~CaptureFeed() override;
     CaptureFeed(const CaptureFeed&) = delete;
     CaptureFeed& operator=(const CaptureFeed&) = delete;
@@ -117,7 +116,7 @@ private:
     void notify(CaptureEvent event);
     void recordSound(record::Recorder& recorder, const capture::EncodedSound& sound);
 
-    ID3D11Device* const m_device;
+    media::NativeGpuDevice const m_device;
     std::unique_ptr<capture::CaptureSource> m_source;
     std::unique_ptr<capture::FrameBuilder> m_builder;
     const std::shared_ptr<render::FrameSlot> m_slot = std::make_shared<render::FrameSlot>();

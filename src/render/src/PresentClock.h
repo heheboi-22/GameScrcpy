@@ -7,9 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
-
-struct IDXGISwapChain;
-struct IDXGISwapChainMedia;
+#include <memory>
 
 class QQuickWindow;
 
@@ -48,6 +46,7 @@ public:
     void afterFrame();
 
 private:
+    struct Native;
     struct Pending {
         std::uint32_t presentCount = 0;
         Sample sample;
@@ -61,8 +60,7 @@ private:
     LateSink m_lateSink;
     QMetaObject::Connection m_connection;
     QQuickWindow* m_window = nullptr;
-    IDXGISwapChain* m_swapChain = nullptr;
-    IDXGISwapChainMedia* m_media = nullptr;
+    std::unique_ptr<Native> m_native;
     std::array<Pending, kMostPending> m_pending{};
     std::size_t m_pendingCount = 0;
     bool m_drew = false;

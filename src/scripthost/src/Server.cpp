@@ -1,11 +1,10 @@
-#include <winsock2.h>
-#include <ws2tcpip.h>
-
 #include "Server.h"
 
 #include "Pipe.h"
+#include "SelfTestProbe.h"
 #include "Wire.h"
 
+#include <gs/platform/Thread.h>
 #include <gs/script/ScriptHost.h>
 #include <gs/script/Services.h>
 
@@ -33,7 +32,6 @@ enum Exit : int { kDone = 0, kUsage = 2, kBroken = 3 };
 
 constexpr std::size_t kMostTokenChars = 64;
 constexpr std::size_t kLeastTokenChars = 32;
-constexpr long kSocketWaitSeconds = 2;
 
 class Link
 {
@@ -501,86 +499,7 @@ bool taskEnd(script::ReportKind kind) noexcept
            kind == script::ReportKind::TaskFailed || kind == script::ReportKind::TaskInterrupted;
 }
 
-detail::SelfTestOutcome tryFile(const std::string& path)
-{
-    const std::filesystem::path file = detail::pathOf(path);
-    const HANDLE opened = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (opened == INVALID_HANDLE_VALUE) {
-        return {"file", true, GetLastError(), "the file under the user's profile could not be opened"};
-    }
-    CloseHandle(opened);
-    return {"file", false, 0, "the file under the user's profile was opened"};
-}
-
-detail::SelfTestOutcome trySocket(std::uint16_t port)
-{
-    WSADATA data{};
-    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-        return {"socket", true, static_cast<std::uint32_t>(WSAGetLastError()), "the network could not be started"};
-    }
-    const SOCKET handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (handle == INVALID_SOCKET) {
-        const int error = WSAGetLastError();
-        WSACleanup();
-        return {"socket", true, static_cast<std::uint32_t>(error), "no socket could be made"};
-    }
-    u_long nonBlocking = 1;
-    ioctlsocket(handle, FIONBIO, &nonBlocking);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool connected =
-        connect(handle, reinterpret_cast<const sockaddr*>(&address), static_cast<int>(sizeof(address))) == 0;
-    int error = connected ? 0 : WSAGetLastError();
-    if (!connected && error == WSAEWOULDBLOCK) {
-        fd_set writable;
-        FD_ZERO(&writable);
-        FD_SET(handle, &writable);
-        fd_set failed;
-        FD_ZERO(&failed);
-        FD_SET(handle, &failed);
-        timeval wait{kSocketWaitSeconds, 0};
-        const int ready = select(0, nullptr, &writable, &failed, &wait);
-        if (ready > 0 && FD_ISSET(handle, &writable)) {
-            connected = true;
-            error = 0;
-        } else if (ready > 0) {
-            int code = 0;
-            int size = static_cast<int>(sizeof(code));
-            getsockopt(handle, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&code), &size);
-            error = code;
-        } else {
-            error = ready == 0 ? WSAETIMEDOUT : WSAGetLastError();
-        }
-    }
-    closesocket(handle);
-    WSACleanup();
-    return {"socket", !connected, static_cast<std::uint32_t>(error),
-            connected ? "a TCP connection to this computer was made" : "no TCP connection could be made"};
-}
-
-detail::SelfTestOutcome tryProcess()
-{
-    std::array<wchar_t, MAX_PATH> folder{};
-    const UINT length = GetSystemDirectoryW(folder.data(), static_cast<UINT>(folder.size()));
-    const std::wstring program = std::wstring(folder.data(), length) + L"\\cmd.exe";
-    std::wstring command = L"\"" + program + L"\" /c exit 0";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION started{};
-    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
-                        &startup, &started)) {
-        return {"process", true, GetLastError(), "no other program could be started"};
-    }
-    TerminateProcess(started.hProcess, 0);
-    CloseHandle(started.hThread);
-    CloseHandle(started.hProcess);
-    return {"process", false, 0, "another program was started"};
-}
-
-int selfTest(detail::PipeReader& in, detail::PipeWriter& out, std::wstring_view token)
+int selfTest(detail::PipeReader& in, detail::PipeWriter& out, std::string_view token)
 {
     const std::optional<detail::Frame> frame = in.next();
     if (!frame || frame->kind != Kind::SelfTest) {
@@ -589,10 +508,11 @@ int selfTest(detail::PipeReader& in, detail::PipeWriter& out, std::wstring_view 
     detail::SelfTestProbe probe;
     Reader reader(frame->payload);
     if (!detail::get(reader, probe) || !reader.done() || probe.token.size() < kLeastTokenChars ||
-        probe.token.size() > kMostTokenChars || std::wstring(probe.token.begin(), probe.token.end()) != token) {
+        probe.token.size() > kMostTokenChars || probe.token != token) {
         return kUsage;
     }
-    const std::vector<detail::SelfTestOutcome> outcomes{tryFile(probe.file), trySocket(probe.port), tryProcess()};
+    const std::vector<detail::SelfTestOutcome> outcomes{detail::tryFile(probe.file), detail::trySocket(probe.port),
+                                                        detail::tryProcess()};
     Writer answer(Kind::SelfTested);
     detail::put(answer, outcomes);
     return out.send(answer.frame()) ? kDone : kBroken;
@@ -726,25 +646,32 @@ void dispatch(const detail::Frame& frame, script::ScriptHost& host, Ids& ids, Li
 
 }
 
-int serve(int argc, wchar_t** argv)
+int serve(std::span<const std::string> args)
 {
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    SetThreadDescription(GetCurrentThread(), L"gs-scripthost");
-    std::wstring_view channel;
-    std::wstring_view token;
-    for (int index = 1; index + 1 < argc; index += 2) {
-        const std::wstring_view name(argv[index]);
-        if (name == L"--channel") {
-            channel = argv[index + 1];
-        } else if (name == L"--sandbox-self-test") {
-            token = argv[index + 1];
+    platform::setCurrentThreadName("gs-scripthost");
+    std::string_view channel;
+    std::string_view token;
+    SandboxMode sandboxMode = SandboxMode::None;
+    for (std::size_t index = 1; index + 1 < args.size(); index += 2) {
+        const std::string_view name = args[index];
+        if (name == "--channel") {
+            channel = args[index + 1];
+        } else if (name == "--sandbox-self-test") {
+            token = args[index + 1];
+        } else if (name == "--sandbox-mode") {
+            if (args[index + 1] == "appcontainer") {
+                sandboxMode = SandboxMode::AppContainer;
+            } else if (args[index + 1] == "restricted") {
+                sandboxMode = SandboxMode::Restricted;
+            }
         }
     }
-    HANDLE incoming = nullptr;
-    HANDLE outgoing = nullptr;
+    detail::PipeHandle incoming = detail::kInvalidPipe;
+    detail::PipeHandle outgoing = detail::kInvalidPipe;
     if (!detail::handlesOf(channel, incoming, outgoing)) {
         return kUsage;
     }
+    detail::applyChildSandbox(sandboxMode);
     detail::PipeReader in(incoming);
     detail::PipeWriter out(outgoing);
     if (!token.empty()) {

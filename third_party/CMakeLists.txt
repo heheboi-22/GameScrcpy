@@ -36,45 +36,67 @@ target_compile_definitions(gs_third_party_miniz
 
 add_subdirectory(quickjs-ng)
 
-# Video and audio decoding (ADR-0015, ADR-0046): the minimal LGPL build that
-# tools/build_ffmpeg.ps1 makes from pinned sources. Every executable lands in one directory, so
-# the DLLs are copied there once.
-foreach(gs_ffmpeg_library IN ITEMS avcodec avformat avutil swresample)
-    file(GLOB gs_ffmpeg_dll "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/bin/${gs_ffmpeg_library}-*.dll")
-    list(LENGTH gs_ffmpeg_dll gs_ffmpeg_dll_count)
-    if(NOT gs_ffmpeg_dll_count EQUAL 1)
-        message(FATAL_ERROR
-            "third_party/ffmpeg holds ${gs_ffmpeg_dll_count} ${gs_ffmpeg_library} DLLs instead of one; "
-            "rebuild it with tools/build_ffmpeg.ps1")
-    endif()
-    add_library(FFmpeg::${gs_ffmpeg_library} SHARED IMPORTED GLOBAL)
-    set_target_properties(FFmpeg::${gs_ffmpeg_library} PROPERTIES
-        IMPORTED_LOCATION "${gs_ffmpeg_dll}"
-        IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/lib/${gs_ffmpeg_library}.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/include"
+# Video and audio decoding (ADR-0015, ADR-0046): Windows uses the vendored LGPL build;
+# Linux uses system packages resolved via pkg-config.
+if(WIN32)
+    foreach(gs_ffmpeg_library IN ITEMS avcodec avformat avutil swresample)
+        file(GLOB gs_ffmpeg_dll "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/bin/${gs_ffmpeg_library}-*.dll")
+        list(LENGTH gs_ffmpeg_dll gs_ffmpeg_dll_count)
+        if(NOT gs_ffmpeg_dll_count EQUAL 1)
+            message(FATAL_ERROR
+                "third_party/ffmpeg holds ${gs_ffmpeg_dll_count} ${gs_ffmpeg_library} DLLs instead of one; "
+                "rebuild it with tools/build_ffmpeg.ps1")
+        endif()
+        add_library(FFmpeg::${gs_ffmpeg_library} SHARED IMPORTED GLOBAL)
+        set_target_properties(FFmpeg::${gs_ffmpeg_library} PROPERTIES
+            IMPORTED_LOCATION "${gs_ffmpeg_dll}"
+            IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/lib/${gs_ffmpeg_library}.lib"
+            INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/include"
+        )
+        get_filename_component(gs_ffmpeg_dll_name "${gs_ffmpeg_dll}" NAME)
+        configure_file("${gs_ffmpeg_dll}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${gs_ffmpeg_dll_name}" COPYONLY)
+    endforeach()
+    set_property(TARGET FFmpeg::avcodec FFmpeg::swresample APPEND PROPERTY INTERFACE_LINK_LIBRARIES FFmpeg::avutil)
+    set_property(TARGET FFmpeg::avformat APPEND PROPERTY INTERFACE_LINK_LIBRARIES FFmpeg::avcodec FFmpeg::avutil)
+
+    add_library(SDL3::SDL3 SHARED IMPORTED GLOBAL)
+    set_target_properties(SDL3::SDL3 PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/bin/SDL3.dll"
+        IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/lib/SDL3.lib"
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/include"
     )
-    get_filename_component(gs_ffmpeg_dll_name "${gs_ffmpeg_dll}" NAME)
-    configure_file("${gs_ffmpeg_dll}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${gs_ffmpeg_dll_name}" COPYONLY)
-endforeach()
-set_property(TARGET FFmpeg::avcodec FFmpeg::swresample APPEND PROPERTY INTERFACE_LINK_LIBRARIES FFmpeg::avutil)
-set_property(TARGET FFmpeg::avformat APPEND PROPERTY INTERFACE_LINK_LIBRARIES FFmpeg::avcodec FFmpeg::avutil)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/sdl3/bin/SDL3.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/SDL3.dll" COPYONLY)
 
-add_library(SDL3::SDL3 SHARED IMPORTED GLOBAL)
-set_target_properties(SDL3::SDL3 PROPERTIES
-    IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/bin/SDL3.dll"
-    IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/lib/SDL3.lib"
-    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/include"
-)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/sdl3/bin/SDL3.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/SDL3.dll" COPYONLY)
+    add_library(libusb::libusb SHARED IMPORTED GLOBAL)
+    set_target_properties(libusb::libusb PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/libusb/bin/libusb-1.0.dll"
+        IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/libusb/lib/libusb-1.0.lib"
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/libusb/include"
+    )
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libusb/bin/libusb-1.0.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/libusb-1.0.dll"
+                   COPYONLY)
+elseif(UNIX AND NOT APPLE)
+    find_package(PkgConfig REQUIRED)
+    foreach(gs_ffmpeg_library IN ITEMS avcodec avformat avutil swresample swscale)
+        pkg_check_modules(gs_pc_${gs_ffmpeg_library} REQUIRED IMPORTED_TARGET GLOBAL lib${gs_ffmpeg_library})
+        add_library(FFmpeg::${gs_ffmpeg_library} INTERFACE IMPORTED GLOBAL)
+        set_target_properties(FFmpeg::${gs_ffmpeg_library} PROPERTIES
+            INTERFACE_LINK_LIBRARIES PkgConfig::gs_pc_${gs_ffmpeg_library}
+        )
+    endforeach()
 
-add_library(libusb::libusb SHARED IMPORTED GLOBAL)
-set_target_properties(libusb::libusb PROPERTIES
-    IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/libusb/bin/libusb-1.0.dll"
-    IMPORTED_IMPLIB "${CMAKE_CURRENT_SOURCE_DIR}/libusb/lib/libusb-1.0.lib"
-    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/libusb/include"
-)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libusb/bin/libusb-1.0.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/libusb-1.0.dll"
-               COPYONLY)
+    pkg_check_modules(gs_pc_sdl3 REQUIRED IMPORTED_TARGET GLOBAL sdl3)
+    add_library(SDL3::SDL3 INTERFACE IMPORTED GLOBAL)
+    set_target_properties(SDL3::SDL3 PROPERTIES
+        INTERFACE_LINK_LIBRARIES PkgConfig::gs_pc_sdl3
+    )
+
+    pkg_check_modules(gs_pc_libusb REQUIRED IMPORTED_TARGET GLOBAL libusb-1.0)
+    add_library(libusb::libusb INTERFACE IMPORTED GLOBAL)
+    set_target_properties(libusb::libusb PROPERTIES
+        INTERFACE_LINK_LIBRARIES PkgConfig::gs_pc_libusb
+    )
+endif()
 
 if(GS_BUILD_APP)
     # QR codes for wireless pairing (ADR-0059): Nayuki's QR Code generator as released. Its warnings

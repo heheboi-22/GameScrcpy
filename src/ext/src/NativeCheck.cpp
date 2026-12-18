@@ -491,6 +491,110 @@ private:
     bool m_wide = false;
 };
 
+bool looksLikeElf64(std::string_view bytes) noexcept
+{
+    return bytes.size() >= 64 && bytes[0] == '\x7F' && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' &&
+           static_cast<std::uint8_t>(bytes[4]) == 2 && static_cast<std::uint8_t>(bytes[5]) == 1;
+}
+
+std::uint16_t elfReadU16(std::string_view bytes, std::size_t offset) noexcept
+{
+    return static_cast<std::uint16_t>(static_cast<std::uint8_t>(bytes[offset]) |
+                                      (static_cast<std::uint16_t>(static_cast<std::uint8_t>(bytes[offset + 1])) << 8));
+}
+
+std::uint32_t elfReadU32(std::string_view bytes, std::size_t offset) noexcept
+{
+    return static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[offset])) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[offset + 1])) << 8) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[offset + 2])) << 16) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[offset + 3])) << 24);
+}
+
+std::uint64_t elfReadU64(std::string_view bytes, std::size_t offset) noexcept
+{
+    return static_cast<std::uint64_t>(elfReadU32(bytes, offset)) |
+           (static_cast<std::uint64_t>(elfReadU32(bytes, offset + 4)) << 32);
+}
+
+std::uint16_t elfMachineToPe(std::uint16_t elfMachine) noexcept
+{
+    constexpr std::uint16_t kElfX86_64 = 62;
+    constexpr std::uint16_t kElfAarch64 = 183;
+    if (elfMachine == kElfX86_64) {
+        return kMachineX64;
+    }
+    if (elfMachine == kElfAarch64) {
+        return kMachineArm64;
+    }
+    return elfMachine;
+}
+
+std::string readElf64Exports(std::string_view bytes, PeExports& out)
+{
+    if (!looksLikeElf64(bytes)) {
+        return "it is not a supported ELF64 library";
+    }
+    out.machine = elfMachineToPe(elfReadU16(bytes, 18));
+    const std::uint64_t shoff = elfReadU64(bytes, 40);
+    const std::uint16_t shentsize = elfReadU16(bytes, 58);
+    const std::uint16_t shnum = elfReadU16(bytes, 60);
+    if (shoff == 0 || shnum == 0 || shentsize < 64) {
+        return {};
+    }
+    if (shnum > kMostSections || shoff > bytes.size() ||
+        static_cast<std::uint64_t>(shnum) * shentsize > bytes.size() - shoff) {
+        return "its ELF section headers lie outside the file";
+    }
+    constexpr std::uint32_t kShtDynsym = 11;
+    std::size_t nameBytes = 0;
+    for (std::uint16_t i = 0; i < shnum; ++i) {
+        const std::size_t sh = static_cast<std::size_t>(shoff + static_cast<std::uint64_t>(i) * shentsize);
+        if (elfReadU32(bytes, sh + 4) != kShtDynsym) {
+            continue;
+        }
+        const std::uint64_t symOff = elfReadU64(bytes, sh + 24);
+        const std::uint64_t symSize = elfReadU64(bytes, sh + 32);
+        const std::uint32_t strIdx = elfReadU32(bytes, sh + 40);
+        const std::uint64_t symEnt = elfReadU64(bytes, sh + 56);
+        if (symEnt < 24 || strIdx >= shnum || symOff > bytes.size() || symSize > bytes.size() - symOff) {
+            return "its ELF dynamic symbol table is cut short";
+        }
+        const std::size_t strSh = static_cast<std::size_t>(shoff + static_cast<std::uint64_t>(strIdx) * shentsize);
+        const std::uint64_t strOff = elfReadU64(bytes, strSh + 24);
+        const std::uint64_t strSize = elfReadU64(bytes, strSh + 32);
+        if (strOff > bytes.size() || strSize > bytes.size() - strOff) {
+            return "its ELF dynamic string table lies outside the file";
+        }
+        const std::string_view strtab = bytes.substr(static_cast<std::size_t>(strOff), static_cast<std::size_t>(strSize));
+        const std::uint64_t count = symSize / symEnt;
+        if (count > kMostExports) {
+            return "it exports too many functions";
+        }
+        for (std::uint64_t s = 0; s < count; ++s) {
+            const std::size_t entry = static_cast<std::size_t>(symOff + s * symEnt);
+            const std::uint32_t nameIdx = elfReadU32(bytes, entry);
+            const std::uint8_t info = static_cast<std::uint8_t>(bytes[entry + 4]);
+            const std::uint16_t shndx = elfReadU16(bytes, entry + 6);
+            const std::uint8_t bind = info >> 4;
+            if (shndx == 0 || (bind != 1 && bind != 2) || nameIdx == 0 || nameIdx >= strtab.size()) {
+                continue;
+            }
+            const std::string_view rest = strtab.substr(nameIdx);
+            const std::size_t end = rest.find('\0');
+            if (end == std::string_view::npos || end == 0 || end > kMostNameBytes) {
+                continue;
+            }
+            if (nameBytes + end > kMostExportNameBytes) {
+                return "it exports names that add up to more than a library can have";
+            }
+            nameBytes += end;
+            out.names.emplace_back(rest.substr(0, end));
+        }
+    }
+    return {};
+}
+
 }
 
 bool looksLikePe(std::string_view bytes) noexcept
@@ -521,8 +625,13 @@ PeImports readPeImports(std::string_view image)
 PeExports readPeExports(std::string_view image)
 {
     PeExports exports;
-    PeReader reader(image);
-    std::string problem = reader.readExports(exports);
+    std::string problem;
+    if (looksLikeElf64(image)) {
+        problem = readElf64Exports(image, exports);
+    } else {
+        PeReader reader(image);
+        problem = reader.readExports(exports);
+    }
     exports.valid = problem.empty();
     if (!exports.valid) {
         exports.names.clear();

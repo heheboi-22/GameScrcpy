@@ -4,8 +4,29 @@
 #include "gs/protocol/Codec.h"
 #include "gs/session/SessionState.h"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#ifndef SOCKET
+using SOCKET = int;
+#endif
+#ifndef INVALID_SOCKET
+inline constexpr SOCKET INVALID_SOCKET = -1;
+#endif
+#ifndef SD_BOTH
+inline constexpr int SD_BOTH = SHUT_RDWR;
+#endif
+inline int closesocket(SOCKET fd)
+{
+    return ::close(fd);
+}
+#endif
 
 #include <algorithm>
 #include <array>
@@ -63,15 +84,21 @@ public:
 
     explicit FakeDeviceServer(FakeServerOptions options = {}) : m_options(std::move(options))
     {
+#ifdef _WIN32
         WSADATA data{};
         WSAStartup(MAKEWORD(2, 2), &data);
+#endif
         m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         listen(m_listener, 16);
+#ifdef _WIN32
         int size = sizeof(address);
+#else
+        socklen_t size = sizeof(address);
+#endif
         getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &size);
         m_port = ntohs(address.sin_port);
         m_acceptor = std::thread([this] { acceptLoop(); });
@@ -86,12 +113,15 @@ public:
                 shutdown(open, SD_BOTH);
             }
         }
+        shutdown(m_listener, SD_BOTH);
         closesocket(m_listener);
         m_acceptor.join();
         for (std::thread& handler : m_handlers) {
             handler.join();
         }
+#ifdef _WIN32
         WSACleanup();
+#endif
     }
 
     FakeDeviceServer(const FakeDeviceServer&) = delete;
@@ -268,8 +298,14 @@ private:
 
     static bool writeAll(SOCKET socket, std::span<const std::uint8_t> bytes)
     {
+#ifdef _WIN32
+        constexpr int kSendFlags = 0;
+#else
+        constexpr int kSendFlags = MSG_NOSIGNAL;
+#endif
         while (!bytes.empty()) {
-            const int sent = send(socket, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
+            const int sent = static_cast<int>(
+                send(socket, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), kSendFlags));
             if (sent <= 0) {
                 return false;
             }
@@ -347,7 +383,7 @@ private:
 
     void serve(SOCKET socket)
     {
-        const BOOL noDelay = TRUE;
+        const int noDelay = 1;
         setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
         Mode mode = Mode::Normal;
         Token token{};

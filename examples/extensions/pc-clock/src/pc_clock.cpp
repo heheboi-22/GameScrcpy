@@ -1,8 +1,8 @@
 #include <gamescrcpy_ext.h>
 
-#include <windows.h>
-
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 
 namespace {
 
@@ -10,11 +10,16 @@ const gs_ext_host* g_host = nullptr;
 
 int32_t now(void*, const gs_ext_value*, uint32_t, gs_ext_result* result)
 {
-    SYSTEMTIME time{};
-    GetLocalTime(&time);
+    const std::time_t raw = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &raw);
+#else
+    localtime_r(&raw, &local);
+#endif
     char text[16] = {};
-    const int length = std::snprintf(text, sizeof(text), "%02u:%02u:%02u", static_cast<unsigned>(time.wHour),
-                                     static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond));
+    const int length = std::snprintf(text, sizeof(text), "%02u:%02u:%02u", static_cast<unsigned>(local.tm_hour),
+                                     static_cast<unsigned>(local.tm_min), static_cast<unsigned>(local.tm_sec));
     if (length <= 0) {
         constexpr char kFailed[] = "the time could not be written";
         g_host->set_error(result, kFailed, sizeof(kFailed) - 1);

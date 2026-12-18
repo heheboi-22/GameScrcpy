@@ -1,9 +1,17 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include "unit/script/ScriptFixture.h"
 
+#include <gs/platform/Process.h>
 #include <gs/script/Permissions.h>
 #include <gs/script/Services.h>
 #include <gs/scripthost/RemoteLogicHost.h>
@@ -172,6 +180,7 @@ class Loopback
 public:
     Loopback()
     {
+#ifdef _WIN32
         WSADATA data{};
         m_started = WSAStartup(MAKEWORD(2, 2), &data) == 0;
         m_socket = m_started ? socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) : INVALID_SOCKET;
@@ -185,16 +194,36 @@ public:
             listen(m_socket, 4) == 0 && getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &size) == 0) {
             m_port = ntohs(address.sin_port);
         }
+#else
+        m_socket = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        socklen_t size = sizeof(address);
+        if (m_socket >= 0 &&
+            ::bind(m_socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
+            ::listen(m_socket, 4) == 0 &&
+            ::getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &size) == 0) {
+            m_port = ntohs(address.sin_port);
+        }
+#endif
     }
 
     ~Loopback()
     {
+#ifdef _WIN32
         if (m_socket != INVALID_SOCKET) {
             closesocket(m_socket);
         }
         if (m_started) {
             WSACleanup();
         }
+#else
+        if (m_socket >= 0) {
+            ::close(m_socket);
+        }
+#endif
     }
 
     Loopback(const Loopback&) = delete;
@@ -203,21 +232,27 @@ public:
     [[nodiscard]] std::uint16_t port() const noexcept { return m_port; }
 
 private:
+#ifdef _WIN32
     bool m_started = false;
     SOCKET m_socket = INVALID_SOCKET;
+#else
+    int m_socket = -1;
+#endif
     std::uint16_t m_port = 0;
 };
 
 std::filesystem::path profileFolder()
 {
-    wchar_t* value = nullptr;
-    std::size_t length = 0;
-    if (_wdupenv_s(&value, &length, L"USERPROFILE") != 0 || value == nullptr) {
-        return std::filesystem::temp_directory_path();
+#ifdef _WIN32
+    if (const std::optional<std::string> profile = gs::platform::environmentVariable("USERPROFILE"); profile) {
+        return std::filesystem::path(*profile);
     }
-    std::filesystem::path folder(value);
-    std::free(value);
-    return folder;
+#else
+    if (const std::optional<std::string> home = gs::platform::environmentVariable("HOME"); home) {
+        return std::filesystem::path(*home);
+    }
+#endif
+    return std::filesystem::temp_directory_path();
 }
 
 class ProbeFile
@@ -443,14 +478,16 @@ TEST_CASE("R10: the sandbox job keeps its UI restrictions unless Windows refuses
     CAPTURE(ui.error);
     REQUIRE(ui.state != gs::scripthost::UiRestrictionState::NotApplied);
     if (ui.state == gs::scripthost::UiRestrictionState::Applied) {
-        CHECK(ui.error == ERROR_SUCCESS);
+        CHECK(ui.error == 0);
         CHECK(host.uiRestricted());
     } else {
         CHECK_FALSE(host.uiRestricted());
-        CHECK(ui.error != ERROR_SUCCESS);
+        CHECK(ui.error != 0);
+#ifdef _WIN32
         BOOL joined = FALSE;
         CHECK(IsProcessInJob(GetCurrentProcess(), nullptr, &joined) != FALSE);
         CHECK(joined);
+#endif
     }
 }
 

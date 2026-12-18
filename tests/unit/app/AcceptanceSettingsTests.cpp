@@ -2,6 +2,8 @@
 #include "FailureAdvice.h"
 #include "Settings.h"
 
+#include <gs/platform/Process.h>
+
 #include <doctest/doctest.h>
 
 #include <QByteArray>
@@ -211,7 +213,7 @@ TEST_CASE("REL-001: data goes to GS_DATA_DIR when set, else beside the program w
     REQUIRE_FALSE(std::filesystem::exists(flag));
     const SavedVariable dataFolder("GS_DATA_DIR");
     qunsetenv("GS_DATA_DIR");
-    const std::filesystem::path roaming((qEnvironmentVariable("APPDATA") + QStringLiteral("/GameScrcpy")).toStdWString());
+    const std::filesystem::path roaming = gs::platform::appDataDirectory();
     const std::filesystem::path portable((programDirectory + QStringLiteral("/data")).toStdWString());
 
     CHECK(gs::app::dataDirectory() == roaming);

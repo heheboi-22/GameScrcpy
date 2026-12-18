@@ -4,16 +4,12 @@
 #include "Failure.h"
 
 #include <gs/base/Log.h>
-
-#include <windows.h>
-
-#include <process.h>
+#include <gs/platform/SignalWaiter.h>
+#include <gs/platform/Thread.h>
 
 #include <algorithm>
 #include <atomic>
-#include <climits>
 #include <deque>
-#include <iterator>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -24,11 +20,6 @@ namespace {
 
 constexpr std::size_t kStackMargin = std::size_t{1} << 20;
 
-std::string describeError(const char* what)
-{
-    return std::string(what) + " (error " + std::to_string(GetLastError()) + ")";
-}
-
 }
 
 struct ScriptHost::Impl {
@@ -38,61 +29,37 @@ struct ScriptHost::Impl {
         : sink(std::move(target))
         , limits(configured)
         , services(std::move(provided))
-        , wake(CreateEventW(nullptr, FALSE, FALSE, nullptr))
-        , timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                       TIMER_ALL_ACCESS))
     {
-        if (timer == nullptr) {
-            timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-        }
     }
 
-    ~Impl()
-    {
-        if (timer != nullptr) {
-            CloseHandle(timer);
-        }
-        if (wake != nullptr) {
-            CloseHandle(wake);
-        }
-    }
+    ~Impl() = default;
 
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
-    static unsigned __stdcall entry(void* opaque);
     void run();
     void post(Command command);
     void runCommands(detail::Engine& engine);
-    void arm(std::optional<Microseconds> due, Microseconds now);
     void fail(std::string what);
 
     Sink sink;
     const Limits limits;
     std::shared_ptr<ScriptServices> services;
-    HANDLE wake = nullptr;
-    HANDLE timer = nullptr;
-    HANDLE thread = nullptr;
+    platform::SignalWaiter waiter;
+    platform::StackThread thread;
     std::atomic<bool> stopRequested{false};
     std::atomic<ScriptId> lastScript{0};
     std::atomic<TaskId> lastTask{0};
     mutable std::mutex mutex;
     std::deque<Command> commands;
     std::vector<std::string> problems;
-    std::optional<Microseconds> armedFor;
     Microseconds frameInterval{0};
     std::optional<Microseconds> nextFrame;
 };
 
-unsigned __stdcall ScriptHost::Impl::entry(void* opaque)
-{
-    static_cast<Impl*>(opaque)->run();
-    return 0;
-}
-
 void ScriptHost::Impl::run()
 {
-    SetThreadDescription(GetCurrentThread(), L"gs-script");
+    platform::setCurrentThreadName("gs-script");
     detail::Engine engine(sink, limits, stopRequested, lastTask, detail::EngineOptions{.services = services});
     while (!stopRequested.load(std::memory_order_acquire)) {
         runCommands(engine);
@@ -117,14 +84,8 @@ void ScriptHost::Impl::run()
         } else {
             nextFrame.reset();
         }
-        arm(due, engine.now());
-        const HANDLE handles[] = {wake, timer};
-        const DWORD result = WaitForMultipleObjects(static_cast<DWORD>(std::size(handles)), handles,
-                                                    FALSE, INFINITE);
-        if (result == WAIT_OBJECT_0 + 1) {
-            armedFor.reset();
-        } else if (result != WAIT_OBJECT_0) {
-            fail(describeError("the script thread stopped waiting"));
+        if (!waiter.wait(due, engine.now())) {
+            fail(waiter.lastError("the script thread stopped waiting"));
             break;
         }
     }
@@ -141,7 +102,7 @@ void ScriptHost::Impl::post(Command command)
         const std::scoped_lock lock(mutex);
         commands.push_back(std::move(command));
     }
-    SetEvent(wake);
+    waiter.wake();
 }
 
 void ScriptHost::Impl::runCommands(detail::Engine& engine)
@@ -163,23 +124,6 @@ void ScriptHost::Impl::runCommands(detail::Engine& engine)
     }
 }
 
-void ScriptHost::Impl::arm(std::optional<Microseconds> due, Microseconds now)
-{
-    if (due == armedFor) {
-        return;
-    }
-    armedFor = due;
-    if (!due) {
-        CancelWaitableTimer(timer);
-        return;
-    }
-    LARGE_INTEGER when{};
-    when.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>((*due - now).count()) * 10);
-    if (!SetWaitableTimer(timer, &when, 0, nullptr, nullptr, FALSE)) {
-        fail(describeError("could not arm the script timer"));
-    }
-}
-
 void ScriptHost::Impl::fail(std::string what)
 {
     constexpr std::size_t kMostProblems = 16;
@@ -196,15 +140,11 @@ void ScriptHost::Impl::fail(std::string what)
 ScriptHost::ScriptHost(Sink sink, Limits limits, std::shared_ptr<ScriptServices> services)
     : m_impl(std::make_unique<Impl>(std::move(sink), limits, std::move(services)))
 {
-    if (m_impl->wake == nullptr || m_impl->timer == nullptr) {
-        m_impl->fail(describeError("could not create the script thread's event or timer"));
+    if (!m_impl->waiter.valid()) {
+        m_impl->fail(m_impl->waiter.lastError("could not create the script thread's event or timer"));
         return;
     }
-    const std::size_t reserve = std::min<std::size_t>(limits.stackBytes + kStackMargin, UINT_MAX);
-    m_impl->thread = reinterpret_cast<HANDLE>(
-        _beginthreadex(nullptr, static_cast<unsigned>(reserve), &Impl::entry, m_impl.get(),
-                       STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
-    if (m_impl->thread == nullptr) {
+    if (!m_impl->thread.start(limits.stackBytes + kStackMargin, [impl = m_impl.get()] { impl->run(); })) {
         m_impl->fail("could not start the script thread");
     }
 }
@@ -212,19 +152,13 @@ ScriptHost::ScriptHost(Sink sink, Limits limits, std::shared_ptr<ScriptServices>
 ScriptHost::~ScriptHost()
 {
     m_impl->stopRequested.store(true, std::memory_order_release);
-    if (m_impl->wake != nullptr) {
-        SetEvent(m_impl->wake);
-    }
-    if (m_impl->thread != nullptr) {
-        WaitForSingleObject(m_impl->thread, INFINITE);
-        CloseHandle(m_impl->thread);
-        m_impl->thread = nullptr;
-    }
+    m_impl->waiter.wake();
+    m_impl->thread.join();
 }
 
 bool ScriptHost::started() const noexcept
 {
-    return m_impl->thread != nullptr;
+    return m_impl->thread.started();
 }
 
 std::string ScriptHost::problem() const

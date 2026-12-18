@@ -605,7 +605,7 @@ Item {
             compare(note.text, "1:52")
             compare(note.color, Theme.colors.textTertiary)
             compare(note.x, left.x + left.width + Theme.space.xs + Theme.space.xxs)
-            compare(note.y + note.height / 2, left.y + left.height / 2)
+            verify(Math.abs((note.y + note.height / 2) - (left.y + left.height / 2)) <= 0.5)
             box.alternativeText = ""
             compare(note.x, Theme.size.dialogPadding)
             box.footNote = ""

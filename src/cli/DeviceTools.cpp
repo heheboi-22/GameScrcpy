@@ -6,6 +6,8 @@
 #include <gs/adb/ServerLauncher.h>
 #include <gs/adb/ShellProtocol.h>
 #include <gs/base/BuildInfo.h>
+#include <gs/platform/Console.h>
+#include <gs/platform/Process.h>
 #include <gs/protocol/Messages.h>
 #include <gs/record/Mp4Export.h>
 #include <gs/record/Recorder.h>
@@ -15,8 +17,6 @@
 #include <gs/session/Session.h>
 
 #include <nlohmann/json.hpp>
-
-#include <windows.h>
 
 #include <algorithm>
 #include <atomic>
@@ -77,21 +77,6 @@ struct Options {
     bool json = false;
     bool noWindow = false;
 };
-
-std::atomic<std::function<void()>*> g_interrupt{nullptr};
-
-BOOL WINAPI onBreak(DWORD signal)
-{
-    if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT) {
-        return FALSE;
-    }
-    std::function<void()>* interrupt = g_interrupt.load();
-    if (interrupt == nullptr || !*interrupt) {
-        return FALSE;
-    }
-    (*interrupt)();
-    return TRUE;
-}
 
 std::string stateName(adb::DeviceState state)
 {
@@ -262,24 +247,19 @@ int reportFail(bool json, const Fail& fail)
 
 std::string environmentText(const char* name)
 {
-    std::string value(32767, '\0');
-    const DWORD length = GetEnvironmentVariableA(name, value.data(), static_cast<DWORD>(value.size()));
-    if (length == 0 || length >= value.size()) {
-        return {};
-    }
-    value.resize(length);
-    return value;
+    return platform::environmentVariable(name).value_or(std::string{});
 }
 
 fs::path adbExecutable()
 {
-    const fs::path bundled = programFolder() / "adb" / "adb.exe";
+    const std::string adbName = platform::executableName("adb");
+    const fs::path bundled = programFolder() / "adb" / adbName;
     std::error_code error;
     if (fs::exists(bundled, error)) {
         return bundled;
     }
     if (const std::string sdk = environmentText("ANDROID_HOME"); !sdk.empty()) {
-        const fs::path fromSdk = pathOf(sdk) / "platform-tools" / "adb.exe";
+        const fs::path fromSdk = pathOf(sdk) / "platform-tools" / adbName;
         if (fs::exists(fromSdk, error)) {
             return fromSdk;
         }
@@ -623,15 +603,15 @@ int logcat(const Options& options)
     }
     std::atomic<bool> stopped{false};
     std::atomic<adb::ShellProcess*> running{&*process};
-    std::function<void()> interrupt = [&] {
-        adb::ShellProcess* live = running.load();
-        if (live != nullptr) {
-            live->interrupt();
-        }
-        stopped.store(true);
-    };
-    g_interrupt.store(&interrupt);
-    SetConsoleCtrlHandler(&onBreak, TRUE);
+    platform::ScopedInterruptHandler interruptHandler(
+        [&] {
+            adb::ShellProcess* live = running.load();
+            if (live != nullptr) {
+                live->interrupt();
+            }
+            stopped.store(true);
+        },
+        true);
     std::string kept;
     std::size_t lines = 0;
     bool tooLong = false;
@@ -660,8 +640,6 @@ int logcat(const Options& options)
         }
     }
     running.store(nullptr);
-    g_interrupt.store(nullptr);
-    SetConsoleCtrlHandler(&onBreak, FALSE);
     process->interrupt();
     if (ended && !stopped.load()) {
         if (!options.json) {
@@ -694,11 +672,11 @@ struct SessionRun {
 
 fs::path recordingFolder(const fs::path& asked)
 {
-    const std::wstring extension = asked.extension().wstring();
-    if (extension == pathOf(record::kRecordingExtension).wstring()) {
+    const std::string extension = utf8(asked.extension());
+    if (extension == record::kRecordingExtension) {
         return asked;
     }
-    const fs::path video = extension == L".mp4" ? asked : fs::path(asked.native() + L".mp4");
+    const fs::path video = extension == ".mp4" ? asked : pathOf(utf8(asked) + ".mp4");
     fs::path folder = video;
     folder.replace_extension(pathOf(record::kRecordingExtension));
     return folder;
@@ -830,20 +808,19 @@ int runDeviceSession(const Options& options, const adb::AdbClient& adb, const st
                           sessionOptions, listener);
     live.start();
 
-    std::function<void()> interrupt = [&listener, &live] { live.stop(); };
-    g_interrupt.store(&interrupt);
-    SetConsoleCtrlHandler(&onBreak, TRUE);
-    const std::optional<std::chrono::steady_clock::time_point> deadline =
-        options.timeLimitSeconds > 0
-            ? std::optional(std::chrono::steady_clock::now() + std::chrono::seconds(options.timeLimitSeconds))
-            : std::nullopt;
-    const bool over = listener.waitUntilOver(deadline);
-    if (!over) {
-        live.stop();
+    bool stopped = false;
+    {
+        platform::ScopedInterruptHandler interruptHandler([&live] { live.stop(); }, true);
+        const std::optional<std::chrono::steady_clock::time_point> deadline =
+            options.timeLimitSeconds > 0
+                ? std::optional(std::chrono::steady_clock::now() + std::chrono::seconds(options.timeLimitSeconds))
+                : std::nullopt;
+        const bool over = listener.waitUntilOver(deadline);
+        if (!over) {
+            live.stop();
+        }
+        stopped = live.waitStopped(std::chrono::seconds(5));
     }
-    const bool stopped = live.waitStopped(std::chrono::seconds(5));
-    SetConsoleCtrlHandler(&onBreak, FALSE);
-    g_interrupt.store(nullptr);
 
     const std::string failure = listener.failure();
     std::optional<record::RecorderSummary> summary;
@@ -1045,13 +1022,7 @@ int runDeviceCommand(const std::vector<std::wstring_view>& args)
     std::vector<std::string> words;
     words.reserve(args.size());
     for (const std::wstring_view argument : args) {
-        const int size = static_cast<int>(argument.size());
-        const int length = WideCharToMultiByte(CP_UTF8, 0, argument.data(), size, nullptr, 0, nullptr, nullptr);
-        std::string text(static_cast<std::size_t>(std::max(length, 0)), '\0');
-        if (length > 0) {
-            WideCharToMultiByte(CP_UTF8, 0, argument.data(), size, text.data(), length, nullptr, nullptr);
-        }
-        words.push_back(std::move(text));
+        words.push_back(platform::wideToUtf8(argument));
     }
     if (args.empty()) {
         return reportUsage(false);

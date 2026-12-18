@@ -241,7 +241,11 @@ TEST_CASE("installs and sends go to the phones on adb, and each row follows the 
     batch.installApk(QUrl(QStringLiteral("https://example.com/game.apk")));
     CHECK(recorder.installs.empty());
 
+#if defined(_WIN32)
     const QString apk = QStringLiteral("C:/Downloads/game.apk");
+#else
+    const QString apk = QStringLiteral("/tmp/Downloads/game.apk");
+#endif
     batch.installApk(QUrl::fromLocalFile(apk));
     REQUIRE(recorder.installs.size() == 2);
     CHECK(recorder.installs[0] == std::pair<QString, QString>{kA, apk});
@@ -285,11 +289,17 @@ TEST_CASE("installs and sends go to the phones on adb, and each row follows the 
 
     batch.clearFinished();
     CHECK(batch.jobs().isEmpty());
-    batch.pushFiles({QUrl::fromLocalFile(QStringLiteral("C:/a.png")), QUrl::fromLocalFile(QStringLiteral("C:/b.txt")),
-                     QUrl()});
+#if defined(_WIN32)
+    const QString fileA = QStringLiteral("C:/a.png");
+    const QString fileB = QStringLiteral("C:/b.txt");
+#else
+    const QString fileA = QStringLiteral("/tmp/a.png");
+    const QString fileB = QStringLiteral("/tmp/b.txt");
+#endif
+    batch.pushFiles({QUrl::fromLocalFile(fileA), QUrl::fromLocalFile(fileB), QUrl()});
     REQUIRE(recorder.pushes.size() == 4);
-    CHECK(recorder.pushes[0] == std::pair<QString, QString>{kA, QStringLiteral("C:/a.png")});
-    CHECK(recorder.pushes[1] == std::pair<QString, QString>{kA, QStringLiteral("C:/b.txt")});
+    CHECK(recorder.pushes[0] == std::pair<QString, QString>{kA, fileA});
+    CHECK(recorder.pushes[1] == std::pair<QString, QString>{kA, fileB});
     const qint64 firstPng = recorder.lastId - 3;
     const qint64 mateTxt = recorder.lastId;
     REQUIRE(batch.jobs().size() == 5);

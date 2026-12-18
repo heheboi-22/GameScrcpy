@@ -1,6 +1,6 @@
 #pragma once
 
-#include <windows.h>
+#include "OsIpc.h"
 
 #include <cstdint>
 #include <memory>
@@ -19,14 +19,14 @@ public:
     ImageSection& operator=(const ImageSection&) = delete;
 
     [[nodiscard]] static std::shared_ptr<ImageSection> create(std::uint64_t bytes);
-    [[nodiscard]] static std::shared_ptr<ImageSection> open(HANDLE mapping, std::uint64_t bytes);
+    [[nodiscard]] static std::shared_ptr<ImageSection> open(IpcHandle mapping, std::uint64_t bytes);
 
-    [[nodiscard]] HANDLE mapping() const noexcept { return m_mapping; }
+    [[nodiscard]] IpcHandle mapping() const noexcept { return m_mapping; }
     [[nodiscard]] std::uint64_t bytes() const noexcept { return m_bytes; }
     [[nodiscard]] std::uint8_t* data() const noexcept { return static_cast<std::uint8_t*>(m_view); }
 
 private:
-    HANDLE m_mapping = nullptr;
+    IpcHandle m_mapping = kInvalidHandle;
     void* m_view = nullptr;
     std::uint64_t m_bytes = 0;
 };

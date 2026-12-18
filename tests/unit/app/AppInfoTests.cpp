@@ -70,7 +70,9 @@ TEST_CASE("the license list names every directory under third_party, each with a
     CHECK(libusb.value(QStringLiteral("text")).toString().contains(QStringLiteral("GNU LESSER GENERAL PUBLIC LICENSE")));
     CHECK(licenseNamed(licenses, QStringLiteral("Qt")).value(QStringLiteral("license")).toString() ==
           QStringLiteral("LGPL-3.0-only"));
+#if defined(_WIN32)
     CHECK_FALSE(licenseNamed(licenses, QStringLiteral("Microsoft Visual C++ runtime")).isEmpty());
+#endif
     const QVariantMap adb = licenseNamed(licenses, QStringLiteral("Android SDK Platform-Tools (adb)"));
     CHECK(adb.value(QStringLiteral("license")).toString().startsWith(QStringLiteral("Apache-2.0")));
     CHECK(adb.value(QStringLiteral("text")).toString().contains(QStringLiteral("/bin/adb")));
@@ -93,7 +95,13 @@ TEST_CASE("the build names its configuration, the compiler and the Qt it runs on
 {
     const QString build = AppInfo().build();
     CHECK(build.startsWith(QStringLiteral(GS_BUILD_CONFIG)));
+#if defined(_MSC_VER)
     CHECK(build.contains(QStringLiteral("MSVC ")));
+#elif defined(__clang__)
+    CHECK(build.contains(QStringLiteral("Clang ")));
+#elif defined(__GNUC__)
+    CHECK(build.contains(QStringLiteral("GCC ")));
+#endif
     CHECK(build.contains(QString::fromLatin1(qVersion())));
 }
 

@@ -952,7 +952,9 @@ TEST_CASE("ADR-0112: a frame tap's shared section keeps its own slot size, so gs
     constexpr std::uint32_t kReading = 3;
     const std::unique_ptr<exthost::detail::TapSection> section = exthost::detail::TapSection::create(kSide, kSide);
     REQUIRE(section != nullptr);
-    void* view = MapViewOfFile(section->mapping(), FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    void* view = nullptr;
+    REQUIRE(exthost::detail::openSharedMemory(section->mapping(), static_cast<std::size_t>(section->bytes()), false,
+                                              view));
     REQUIRE(view != nullptr);
     auto* shared = static_cast<exthost::detail::TapLayout*>(view);
     const std::uint64_t slotBytes = shared->slotBytes;
@@ -974,5 +976,6 @@ TEST_CASE("ADR-0112: a frame tap's shared section keeps its own slot size, so gs
     const exthost::TapFrame wider{
         .pixels = larger.data(), .stride = 8 * kSide, .width = 2 * kSide, .height = 2 * kSide, .timeUs = 8};
     CHECK_FALSE(section->put(wider));
-    UnmapViewOfFile(view);
+    exthost::detail::IpcHandle borrowed = exthost::detail::kInvalidHandle;
+    exthost::detail::closeSharedMemory(borrowed, view, static_cast<std::size_t>(section->bytes()));
 }

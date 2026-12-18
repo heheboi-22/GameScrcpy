@@ -2,18 +2,18 @@
 
 #include "gs/capture/CaptureSource.h"
 
+#include <gs/media/GpuHandle.h>
+
 #include <memory>
 #include <string>
 #include <thread>
-
-struct ID3D11Device;
 
 namespace gs::capture {
 
 class MediaFoundationSource final : public CaptureSource
 {
 public:
-    MediaFoundationSource(std::wstring link, std::wstring container, ID3D11Device* device);
+    MediaFoundationSource(std::wstring link, std::wstring container, media::NativeGpuDevice device);
     ~MediaFoundationSource() override;
     MediaFoundationSource(const MediaFoundationSource&) = delete;
     MediaFoundationSource& operator=(const MediaFoundationSource&) = delete;
@@ -31,7 +31,7 @@ private:
 
     const std::wstring m_link;
     const std::wstring m_container;
-    ID3D11Device* const m_device;
+    media::NativeGpuDevice const m_device;
     std::shared_ptr<Shared> m_shared;
     std::jthread m_thread;
 };

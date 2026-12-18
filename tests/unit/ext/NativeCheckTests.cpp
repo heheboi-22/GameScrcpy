@@ -9,7 +9,9 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -53,12 +55,14 @@ PeLayout mixedLayout()
                     .virtualDelay = false};
 }
 
+#ifdef _WIN32
 fs::path systemLibrary(std::wstring_view name)
 {
     std::array<wchar_t, MAX_PATH> buffer{};
     const UINT length = GetSystemDirectoryW(buffer.data(), static_cast<UINT>(buffer.size()));
     return fs::path(std::wstring(buffer.data(), length)) / name;
 }
+#endif
 
 NativeScanner verdict(ScanVerdict result)
 {
@@ -80,6 +84,7 @@ void writeSigned(const fs::path& folder)
 
 }
 
+#ifdef _WIN32
 TEST_CASE("the import table of a real system library is read, with the libraries it imports from")
 {
     const std::string image = readFile(systemLibrary(L"kernel32.dll"));
@@ -99,6 +104,7 @@ TEST_CASE("the import table of a real system library is read, with the libraries
         return std::ranges::any_of(function.module, [](char c) { return c >= 'A' && c <= 'Z'; });
     }));
 }
+#endif
 
 TEST_CASE("a hand-built library lists its imports with their libraries, ordinals and delay-loaded ones")
 {
@@ -391,7 +397,7 @@ TEST_CASE("a native package whose declared library is missing or not a library i
     CHECK(fine.capabilities.empty());
 }
 
-#ifdef GS_TEST_NATIVE_INJECT
+#if defined(_WIN32) && defined(GS_TEST_NATIVE_INJECT)
 TEST_CASE("the test library that writes into other programs is classified as injection and refused")
 {
     const std::string image = readFile(fs::path(GS_TEST_NATIVE_INJECT));
@@ -553,11 +559,13 @@ TEST_CASE("ADR-0112: the export table of a library lists its functions, and its 
     CHECK(architectureMachine("x86") == 0);
     CHECK(architectureMachine("") == 0);
 
+#ifdef _WIN32
     const PeExports system = readPeExports(readFile(systemLibrary(L"kernel32.dll")));
     INFO(system.problem);
     REQUIRE(system.valid);
     CHECK(system.names.size() > 100);
     CHECK(std::ranges::find(system.names, std::string("GetTickCount")) != system.names.end());
+#endif
 
     std::string cut = buildPe({.exports = {"gs_ext_main"}});
     cut.resize(kPeSectionFile + 32);

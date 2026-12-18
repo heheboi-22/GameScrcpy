@@ -10,14 +10,14 @@ add_test(NAME gs_example_images_current
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/make_example_images.py" --check)
 add_test(NAME gs_compare_patches_selftest
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/compare_patches.py" --self-test)
-add_test(NAME gs_emulator_selftest
-    COMMAND "${GS_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
-        -File "${PROJECT_SOURCE_DIR}/tools/emulator.ps1" -SelfTest)
-add_test(NAME gs_package_selftest
-    COMMAND "${GS_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
-        -File "${PROJECT_SOURCE_DIR}/tools/package.ps1" -SelfTest)
 find_program(GS_POWERSHELL NAMES powershell pwsh)
 if(GS_POWERSHELL)
+    add_test(NAME gs_emulator_selftest
+        COMMAND "${GS_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
+            -File "${PROJECT_SOURCE_DIR}/tools/emulator.ps1" -SelfTest)
+    add_test(NAME gs_package_selftest
+        COMMAND "${GS_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
+            -File "${PROJECT_SOURCE_DIR}/tools/package.ps1" -SelfTest)
     add_test(NAME gs_libusb_build_selftest
         COMMAND "${GS_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
             -File "${PROJECT_SOURCE_DIR}/tools/build_libusb.ps1" -SelfTest)
@@ -77,9 +77,10 @@ gs_add_unit_test(gs_platform_tests
         unit/platform/UsbTests.cpp
     LIBRARIES
         gs::platform
-        gdi32
-        user32
 )
+if(WIN32)
+    target_link_libraries(gs_platform_tests PRIVATE gdi32 user32)
+endif()
 target_compile_definitions(gs_platform_tests PRIVATE
     GS_ATOMIC_WRITE_CHILD="$<TARGET_FILE:gs_atomic_write_child>"
 )
@@ -155,6 +156,8 @@ gs_add_unit_test(gs_ext_tests
         unit/ext/MediaRingTests.cpp
         "${PROJECT_SOURCE_DIR}/src/exthost/src/MediaRing.cpp"
         "${PROJECT_SOURCE_DIR}/src/exthost/src/Module.cpp"
+        $<$<BOOL:${WIN32}>:${PROJECT_SOURCE_DIR}/src/exthost/src/windows/OsIpc.cpp>
+        $<$<AND:$<BOOL:${UNIX}>,$<NOT:$<BOOL:${APPLE}>>>:${PROJECT_SOURCE_DIR}/src/exthost/src/linux/OsIpc.cpp>
     LIBRARIES
         gs::ext
         gs::miniz
@@ -170,14 +173,18 @@ target_compile_definitions(gs_ext_tests PRIVATE
 add_dependencies(gs_ext_tests gs_test_native_inject)
 
 add_library(gs_test_native SHARED fakes/native/TestNative.cpp
-    "${PROJECT_SOURCE_DIR}/src/exthost/src/Channel.cpp")
+    "${PROJECT_SOURCE_DIR}/src/exthost/src/Channel.cpp"
+    $<$<BOOL:${WIN32}>:${PROJECT_SOURCE_DIR}/src/exthost/src/windows/OsIpc.cpp>
+    $<$<AND:$<BOOL:${UNIX}>,$<NOT:$<BOOL:${APPLE}>>>:${PROJECT_SOURCE_DIR}/src/exthost/src/linux/OsIpc.cpp>)
 target_include_directories(gs_test_native PRIVATE "${PROJECT_SOURCE_DIR}/sdk/include"
     "${PROJECT_SOURCE_DIR}/src/exthost/src")
 gs_apply_compiler_policy(gs_test_native)
 
 add_library(gs_test_native_inject SHARED fakes/native/TestNativeInject.cpp)
 target_include_directories(gs_test_native_inject PRIVATE "${PROJECT_SOURCE_DIR}/sdk/include")
-target_link_libraries(gs_test_native_inject PRIVATE user32)
+if(WIN32)
+    target_link_libraries(gs_test_native_inject PRIVATE user32)
+endif()
 gs_apply_compiler_policy(gs_test_native_inject)
 
 add_library(gs_test_native_sizes SHARED fakes/native/TestNativeSizes.cpp)
@@ -263,8 +270,11 @@ gs_add_unit_test(gs_scripthost_tests
     LIBRARIES
         gs::scripthost
         gs::script
-        ws2_32
+        gs::platform
 )
+if(WIN32)
+    target_link_libraries(gs_scripthost_tests PRIVATE ws2_32)
+endif()
 target_include_directories(gs_scripthost_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(gs_scripthost_tests PRIVATE
     GS_SCRIPTHOST_PROGRAM="$<TARGET_FILE:gs_scripthost_program>"
@@ -324,6 +334,13 @@ add_test(NAME gs_cli_check_blueprint_import_wrong_exit
     COMMAND "${CMAKE_COMMAND}" "-DGS=$<TARGET_FILE:gs_cli>" -DEXPECTED=1 "-DREGEX=\"ok\": false"
             -DARG1=check "-DARG2=${CMAKE_CURRENT_SOURCE_DIR}/data/scripts/profile-imports-wrong" -DARG3=--json
             -P "${PROJECT_SOURCE_DIR}/cmake/ExpectExit.cmake")
+if(UNIX AND NOT APPLE)
+    set_tests_properties(
+        gs_cli_check_renamed_control
+        gs_cli_check_blueprint_import
+        gs_cli_check_blueprint_import_wrong
+        PROPERTIES SKIP_REGULAR_EXPRESSION "GS-CHECK-001")
+endif()
 
 add_test(NAME gs_cli_test_broken_blueprint_exit
     COMMAND "${CMAKE_COMMAND}" "-DGS=$<TARGET_FILE:gs_cli>" -DEXPECTED=1 "-DREGEX=\"blueprints\""
@@ -368,7 +385,7 @@ gs_add_unit_test(gs_device_tools_tests
         gs::script
         gs::session
         gs::nlohmann_json
-        ws2_32
+        $<$<PLATFORM_ID:Windows>:ws2_32>
 )
 target_include_directories(gs_device_tools_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -388,7 +405,7 @@ gs_add_unit_test(gs_adb_tests
         unit/adb/WirelessServicesTests.cpp
     LIBRARIES
         gs::adb
-        ws2_32
+        $<$<PLATFORM_ID:Windows>:ws2_32>
 )
 target_sources(gs_adb_tests PRIVATE unit/adb/AcceptanceAdbTests.cpp)
 
@@ -413,7 +430,7 @@ gs_add_unit_test(gs_session_tests
     LIBRARIES
         gs::session
         gs::nlohmann_json
-        ws2_32
+        $<$<PLATFORM_ID:Windows>:ws2_32>
 )
 target_include_directories(gs_session_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -457,7 +474,7 @@ gs_add_unit_test(gs_media_tests
         gs::vision
         FFmpeg::avcodec
         FFmpeg::swresample
-        d3d11
+        $<$<PLATFORM_ID:Windows>:d3d11>
 )
 target_compile_definitions(gs_media_tests PRIVATE
     GS_VIDEO_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data/video"
@@ -490,8 +507,7 @@ gs_add_unit_test(gs_capture_tests
         gs::capture
         gs::media
         gs::protocol
-        d3d11
-        ole32
+        $<$<PLATFORM_ID:Windows>:d3d11;ole32>
 )
 target_include_directories(gs_capture_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/app")
 target_compile_definitions(gs_capture_tests PRIVATE
@@ -711,7 +727,6 @@ if(GS_BUILD_APP)
             "${PROJECT_SOURCE_DIR}/src/app/AiScripts.h"
             "${PROJECT_SOURCE_DIR}/src/app/AiService.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/AiService.h"
-            "${PROJECT_SOURCE_DIR}/src/app/AmsiScan.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/AmsiScan.h"
             "${PROJECT_SOURCE_DIR}/src/app/ExtensionContent.h"
             "${PROJECT_SOURCE_DIR}/src/app/ExtensionExport.cpp"
@@ -1036,7 +1051,6 @@ if(GS_BUILD_APP)
             "${PROJECT_SOURCE_DIR}/src/app/UsbPhones.h"
             "${PROJECT_SOURCE_DIR}/src/app/NearbyPhones.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/NearbyPhones.h"
-            "${PROJECT_SOURCE_DIR}/src/app/NearbyWindows.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/NearbyWindows.h"
             "${PROJECT_SOURCE_DIR}/src/app/VisionEngines.cpp"
             "${PROJECT_SOURCE_DIR}/src/app/VisionEngines.h"
@@ -1080,14 +1094,7 @@ if(GS_BUILD_APP)
             Qt6::Gui
             Qt6::Network
             Qt6::Qml
-            d3d11
-            ws2_32
-            gdi32
-            ole32
-            user32
-            userenv
-            iphlpapi
-            dnsapi
+            $<$<PLATFORM_ID:Windows>:d3d11;ws2_32;gdi32;ole32;user32;userenv;iphlpapi;dnsapi>
     )
     target_include_directories(gs_app_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/src/app"
@@ -1121,6 +1128,25 @@ if(GS_BUILD_APP)
     add_dependencies(gs_app_tests gs_scripthost_program)
     if(MSVC)
         target_compile_options(gs_app_tests PRIVATE /bigobj)
+    endif()
+    if(WIN32)
+        target_sources(gs_app_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/app/windows/AmsiScan.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/CompanionLanPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/ExtensionLinksPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/GlobalHotkeysPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/McpServerPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/windows/NearbyWindows.cpp"
+        )
+    elseif(UNIX AND NOT APPLE)
+        target_sources(gs_app_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/app/linux/AmsiScan.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/CompanionLanPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/ExtensionLinksPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/GlobalHotkeysPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/McpServerPlatform.cpp"
+            "${PROJECT_SOURCE_DIR}/src/app/linux/NearbyWindows.cpp"
+        )
     endif()
     target_sources(gs_app_tests PRIVATE
         unit/app/AcceptanceEditorTests.cpp
@@ -1367,6 +1393,15 @@ if(GS_BUILD_APP)
     add_test(NAME gs_mirror_input_tests COMMAND gs_mirror_input_tests)
     set_tests_properties(gs_mirror_input_tests PROPERTIES ENVIRONMENT_MODIFICATION "${GS_QT_TEST_ENVIRONMENT}")
     target_sources(gs_mirror_input_tests PRIVATE unit/app/AcceptanceMirrorTests.cpp)
+    if(WIN32)
+        target_sources(gs_mirror_input_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/app/windows/NativeWindowEvents.cpp"
+        )
+    elseif(UNIX AND NOT APPLE)
+        target_sources(gs_mirror_input_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/app/linux/NativeWindowEvents.cpp"
+        )
+    endif()
 
     add_executable(gs_video_render_probe
         integration/render/QualityReference.cpp
@@ -1512,7 +1547,7 @@ if(GS_BUILD_APP)
     )
     target_include_directories(gs_endurance PRIVATE "${PROJECT_SOURCE_DIR}/src/app" "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(gs_endurance PRIVATE
-        gs::adb gs::input gs::media gs::nlohmann_json gs::platform gs::record gs::render gs::session Qt6::Core Qt6::Gui psapi ws2_32)
+        gs::adb gs::input gs::media gs::nlohmann_json gs::platform gs::record gs::render gs::session Qt6::Core Qt6::Gui $<$<PLATFORM_ID:Windows>:psapi;ws2_32>)
     target_compile_definitions(gs_endurance PRIVATE
         GS_VIDEO_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data/video"
         GS_QT_PLUGIN_DIR="${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}"
@@ -1546,7 +1581,7 @@ if(GS_BUILD_APP)
     target_include_directories(gs_session_probe PRIVATE "${PROJECT_SOURCE_DIR}/src/app")
     target_link_libraries(gs_session_probe PRIVATE
         gs::adb gs::base gs::input gs::media gs::platform gs::protocol gs::render gs::session
-        Qt6::Core Qt6::Gui Qt6::Quick ws2_32)
+        Qt6::Core Qt6::Gui Qt6::Quick $<$<PLATFORM_ID:Windows>:ws2_32>)
     target_compile_definitions(gs_session_probe PRIVATE
         GS_DEFAULT_SERVER_APK="${PROJECT_SOURCE_DIR}/android/server/build/outputs/apk/release/server-release-unsigned.apk")
     gs_apply_compiler_policy(gs_session_probe)
@@ -1576,7 +1611,7 @@ add_test(NAME gs_direct_interop_tests COMMAND gs_direct_interop_tests)
 set_tests_properties(gs_direct_interop_tests PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77 LABELS interop)
 
 add_executable(gs_adb_device_tests integration/adb/AdbDeviceTests.cpp)
-target_link_libraries(gs_adb_device_tests PRIVATE gs::adb gs::platform gs::doctest ws2_32 iphlpapi)
+target_link_libraries(gs_adb_device_tests PRIVATE gs::adb gs::platform gs::doctest $<$<PLATFORM_ID:Windows>:ws2_32;iphlpapi>)
 gs_apply_compiler_policy(gs_adb_device_tests)
 add_test(NAME gs_adb_device_tests COMMAND gs_adb_device_tests)
 set_tests_properties(gs_adb_device_tests PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77 LABELS device)

@@ -90,11 +90,24 @@ CheckOutcome parseCheckOutput(const QByteArray& output, const QString& folder)
         problem.title = object.value(QStringLiteral("title")).toString();
         problem.pageTitle = object.value(QStringLiteral("pageTitle")).toString();
         if (!given.isEmpty()) {
-            const QString absolute = QDir::cleanPath(base.absoluteFilePath(QDir::fromNativeSeparators(given)));
-            const QString relative = base.relativeFilePath(absolute);
-            problem.inside = !relative.isEmpty() && relative != u".." && !relative.startsWith(QStringLiteral("../")) &&
-                             !QDir::isAbsolutePath(relative);
-            problem.file = problem.inside ? relative : given;
+            QString normalizedFolder = folder;
+            normalizedFolder.replace(u'\\', u'/');
+            const QString cleanBase = QDir::cleanPath(normalizedFolder);
+            QString normalizedGiven = given;
+            normalizedGiven.replace(u'\\', u'/');
+            const QString cleanGiven = QDir::cleanPath(normalizedGiven);
+            const bool windowsDrive = cleanBase.size() >= 3 && cleanBase[1] == u':' && cleanBase[2] == u'/';
+            const Qt::CaseSensitivity sensitivity = windowsDrive ? Qt::CaseInsensitive : Qt::CaseSensitive;
+            if (cleanGiven.startsWith(cleanBase + u'/', sensitivity)) {
+                problem.inside = true;
+                problem.file = cleanGiven.mid(cleanBase.size() + 1);
+            } else {
+                const QString absolute = QDir::cleanPath(base.absoluteFilePath(normalizedGiven));
+                const QString relative = base.relativeFilePath(absolute);
+                problem.inside = !relative.isEmpty() && relative != u".." &&
+                                 !relative.startsWith(QStringLiteral("../")) && !QDir::isAbsolutePath(relative);
+                problem.file = problem.inside ? relative : given;
+            }
         }
         outcome.problems.push_back(std::move(problem));
     }

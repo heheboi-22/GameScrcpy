@@ -7,7 +7,15 @@
 #include "gs/protocol/Constants.h"
 #include "gs/session/SessionState.h"
 
+#if defined(_WIN32)
 #include <winsock2.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <array>
 #include <charconv>
@@ -27,21 +35,37 @@
 
 namespace gs::stability {
 
+#if !defined(_WIN32)
+using SOCKET = int;
+inline constexpr SOCKET INVALID_SOCKET = -1;
+inline constexpr int SOCKET_ERROR = -1;
+inline constexpr int SD_BOTH = SHUT_RDWR;
+inline int closesocket(SOCKET s) { return ::close(s); }
+using WSAPOLLFD = pollfd;
+inline int WSAPoll(WSAPOLLFD* fds, unsigned long nfds, int timeout) { return ::poll(fds, nfds, timeout); }
+#endif
+
 class FakePhone
 {
 public:
     FakePhone(session::test::FakeDeviceServer& device, std::string serial)
         : m_device(device), m_serial(std::move(serial))
     {
+#if defined(_WIN32)
         WSADATA data{};
         WSAStartup(MAKEWORD(2, 2), &data);
+#endif
         m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         listen(m_listener, 16);
+#if defined(_WIN32)
         int size = sizeof(address);
+#else
+        socklen_t size = sizeof(address);
+#endif
         getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &size);
         m_port = ntohs(address.sin_port);
         m_acceptor = std::thread([this] { acceptLoop(); });
@@ -56,12 +80,15 @@ public:
                 shutdown(open, SD_BOTH);
             }
         }
+        shutdown(m_listener, SD_BOTH);
         closesocket(m_listener);
         m_acceptor.join();
         for (std::thread& handler : m_handlers) {
             handler.join();
         }
+#if defined(_WIN32)
         WSACleanup();
+#endif
     }
 
     FakePhone(const FakePhone&) = delete;

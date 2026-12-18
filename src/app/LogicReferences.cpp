@@ -110,8 +110,11 @@ void logicFilesInto(QStringList& files, const QDir& root, const QString& relativ
 
 bool samePath(const QString& first, const QString& second)
 {
-    return QDir::cleanPath(QDir::fromNativeSeparators(first))
-               .compare(QDir::cleanPath(QDir::fromNativeSeparators(second)), Qt::CaseInsensitive) == 0;
+    QString left = first;
+    left.replace(u'\\', u'/');
+    QString right = second;
+    right.replace(u'\\', u'/');
+    return QDir::cleanPath(left).compare(QDir::cleanPath(right), Qt::CaseInsensitive) == 0;
 }
 
 bool literalToken(const tsstrip::CodeToken& token)

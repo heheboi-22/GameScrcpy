@@ -67,7 +67,7 @@ struct HostedOptions {
 inline constexpr std::size_t kContainerMemoryBytes = std::size_t{1} << 30;
 
 [[nodiscard]] bool forgetContainer(std::string_view extension);
-[[nodiscard]] bool shareWithContainer(std::string_view extension, const std::filesystem::path& file,
+[[nodiscard]] bool shareWithContainer(std::string_view extension, std::filesystem::path& file,
                                       std::string& problem);
 
 class HostedModule final : public Module

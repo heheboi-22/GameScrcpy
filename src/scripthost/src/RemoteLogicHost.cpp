@@ -5,8 +5,8 @@
 #include "Wire.h"
 
 #include <gs/base/Log.h>
-
-#include <windows.h>
+#include <gs/platform/Process.h>
+#include <gs/platform/Thread.h>
 
 #include <algorithm>
 #include <atomic>
@@ -35,18 +35,17 @@ using detail::Reader;
 using detail::Writer;
 
 constexpr auto kReadyWait = std::chrono::seconds(10);
-constexpr DWORD kStopWaitMs = 2'000;
-constexpr DWORD kExitWaitMs = 1'000;
-constexpr DWORD kSelfTestWaitMs = 20'000;
-constexpr UINT kKilledExit = 9;
+constexpr auto kStopWait = std::chrono::milliseconds(2'000);
+constexpr auto kExitWait = std::chrono::milliseconds(1'000);
+constexpr auto kSelfTestWait = std::chrono::milliseconds(20'000);
 constexpr std::size_t kMostPackedFiles = 4000;
 constexpr int kMostPackedDepth = 16;
 
-std::wstring lowered(std::wstring text)
+std::string lowered(std::string text)
 {
-    for (wchar_t& c : text) {
-        if (c >= L'A' && c <= L'Z') {
-            c = static_cast<wchar_t>(c - L'A' + L'a');
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
         }
     }
     return text;
@@ -54,19 +53,19 @@ std::wstring lowered(std::wstring text)
 
 bool packedFile(const std::filesystem::path& path)
 {
-    const std::wstring name = lowered(path.filename().wstring());
-    if (name.ends_with(L".d.ts")) {
+    const std::string name = lowered(detail::utf8Of(path.filename()));
+    if (name.ends_with(".d.ts")) {
         return false;
     }
-    return name.ends_with(L".ts") || name.ends_with(L".mts") || name.ends_with(L".js") || name.ends_with(L".mjs") ||
-           name.ends_with(L".json");
+    return name.ends_with(".ts") || name.ends_with(".mts") || name.ends_with(".js") || name.ends_with(".mjs") ||
+           name.ends_with(".json");
 }
 
 bool skippedFolder(const std::filesystem::path& path)
 {
-    const std::wstring name = lowered(path.filename().wstring());
-    return name.starts_with(L'.') || name == L"node_modules" || name == L"types" || name == L"tests" ||
-           name == L"sessions";
+    const std::string name = lowered(detail::utf8Of(path.filename()));
+    return name.starts_with('.') || name == "node_modules" || name == "types" || name == "tests" ||
+           name == "sessions";
 }
 
 bool packInto(const std::filesystem::path& folder, const std::string& prefix, script::ScriptFiles& files,
@@ -122,31 +121,13 @@ std::string randomToken()
     return token;
 }
 
-void closeHandle(HANDLE& handle) noexcept
-{
-    if (handle != nullptr) {
-        CloseHandle(handle);
-        handle = nullptr;
-    }
-}
-
 }
 
 std::filesystem::path defaultProgram()
 {
-    std::wstring buffer(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (length == 0) {
-            return L"gs-scripthost.exe";
-        }
-        if (length < buffer.size()) {
-            buffer.resize(length);
-            break;
-        }
-        buffer.resize(buffer.size() * 2);
-    }
-    return std::filesystem::path(buffer).parent_path() / L"gs-scripthost.exe";
+    const std::filesystem::path dir = platform::executableDirectory();
+    const std::string name = platform::executableName("gs-scripthost");
+    return dir.empty() ? std::filesystem::path(name) : dir / name;
 }
 
 std::string_view modeName(SandboxMode mode) noexcept
@@ -229,9 +210,8 @@ struct RemoteLogicHost::Impl {
     std::deque<Outgoing> queue;
     State state = State::Wanted;
     std::shared_ptr<detail::PipeWriter> writer;
-    HANDLE process = nullptr;
-    HANDLE job = nullptr;
-    DWORD processId = 0;
+    std::shared_ptr<detail::SandboxProcess> process;
+    std::uint32_t processId = 0;
     SandboxMode mode = SandboxMode::None;
     UiRestriction ui;
     std::uint64_t generation = 0;
@@ -252,7 +232,7 @@ struct RemoteLogicHost::Impl {
 
 void RemoteLogicHost::Impl::run()
 {
-    SetThreadDescription(GetCurrentThread(), L"gs-logic-send");
+    platform::setCurrentThreadName("gs-logic-send");
     for (;;) {
         std::unique_lock lock(mutex);
         changed.wait(lock, [this] {
@@ -336,19 +316,20 @@ bool RemoteLogicHost::Impl::attempt(SandboxMode wanted, std::string& why)
             launched->ui.error);
         emit(report);
     }
-    auto pipe = std::make_unique<detail::PipeReader>(std::exchange(launched->fromChild, nullptr));
-    auto out = std::make_shared<detail::PipeWriter>(std::exchange(launched->toChild, nullptr));
+    auto pipe = std::make_unique<detail::PipeReader>(std::exchange(launched->fromChild, detail::kInvalidPipe));
+    auto out = std::make_shared<detail::PipeWriter>(std::exchange(launched->toChild, detail::kInvalidPipe));
     std::uint64_t current = 0;
     {
         const std::scoped_lock lock(mutex);
         if (closing) {
-            TerminateProcess(launched->process, kKilledExit);
+            if (launched->process != nullptr) {
+                launched->process->terminate();
+            }
             detail::closeLaunched(*launched);
             why = "the logic was stopped while its sandbox started";
             return false;
         }
-        process = std::exchange(launched->process, nullptr);
-        job = std::exchange(launched->job, nullptr);
+        process = std::shared_ptr<detail::SandboxProcess>(std::move(launched->process));
         processId = launched->id;
         writer = out;
         mode = wanted;
@@ -365,13 +346,8 @@ bool RemoteLogicHost::Impl::attempt(SandboxMode wanted, std::string& why)
         {
             const std::scoped_lock lock(mutex);
             if (process != nullptr) {
-                TerminateProcess(process, kKilledExit);
-                CloseHandle(process);
-                process = nullptr;
-            }
-            if (job != nullptr) {
-                CloseHandle(job);
-                job = nullptr;
+                process->terminate();
+                process.reset();
             }
         }
         why = "the pipe to the logic sandbox broke before it heard what to run";
@@ -390,7 +366,7 @@ bool RemoteLogicHost::Impl::attempt(SandboxMode wanted, std::string& why)
         problem.clear();
         const double rate = frameRate;
         const std::vector<std::string> places = breakpoints;
-        const DWORD id = processId;
+        const std::uint32_t id = processId;
         lock.unlock();
         log::info("logic", "{}: logic sandbox started in {} (process {})", options.label, modeName(wanted), id);
         if (rate > 0.0) {
@@ -416,7 +392,7 @@ bool RemoteLogicHost::Impl::attempt(SandboxMode wanted, std::string& why)
           : ready ? (problem.empty() ? std::string("its script engine did not start") : problem)
                   : std::string("it did not answer within 10 seconds");
     if (process != nullptr) {
-        TerminateProcess(process, kKilledExit);
+        process->terminate();
     }
     lock.unlock();
     if (reader.joinable()) {
@@ -497,7 +473,7 @@ void RemoteLogicHost::Impl::post(Writer& out)
 
 void RemoteLogicHost::Impl::readFrom(std::unique_ptr<detail::PipeReader> pipe, std::uint64_t which)
 {
-    SetThreadDescription(GetCurrentThread(), L"gs-logic-pipe");
+    platform::setCurrentThreadName("gs-logic-pipe");
     while (std::optional<detail::Frame> frame = pipe->next()) {
         handle(*frame, which);
     }
@@ -957,7 +933,7 @@ void RemoteLogicHost::Impl::serve(Reader& in, std::optional<std::uint64_t> call,
 
 void RemoteLogicHost::Impl::ended(std::uint64_t which)
 {
-    HANDLE ending = nullptr;
+    std::shared_ptr<detail::SandboxProcess> ending;
     bool crashed = false;
     bool running = false;
     bool quitting = false;
@@ -984,10 +960,9 @@ void RemoteLogicHost::Impl::ended(std::uint64_t which)
     if (!running) {
         return;
     }
-    DWORD code = 0;
+    std::uint32_t code = 0;
     if (ending != nullptr) {
-        WaitForSingleObject(ending, quitting ? 0 : kExitWaitMs);
-        GetExitCodeProcess(ending, &code);
+        static_cast<void>(ending->waitForExit(quitting ? std::chrono::milliseconds(0) : kExitWait, code));
     }
     if (!crashed) {
         log::info("logic", "{}: logic sandbox ended (exit code {})", options.label, code);
@@ -1057,8 +1032,7 @@ void RemoteLogicHost::Impl::release() noexcept
 {
     const std::scoped_lock lock(mutex);
     writer.reset();
-    closeHandle(process);
-    closeHandle(job);
+    process.reset();
     alive = false;
     ready = false;
 }
@@ -1078,7 +1052,7 @@ RemoteLogicHost::~RemoteLogicHost()
         d.closing = true;
         d.queue.clear();
         if (d.process != nullptr) {
-            TerminateProcess(d.process, kKilledExit);
+            d.process->terminate();
         }
     }
     d.changed.notify_all();
@@ -1088,7 +1062,7 @@ RemoteLogicHost::~RemoteLogicHost()
     {
         const std::scoped_lock lock(d.mutex);
         if (d.process != nullptr) {
-            TerminateProcess(d.process, kKilledExit);
+            d.process->terminate();
         }
     }
     if (d.reader.joinable()) {
@@ -1240,7 +1214,7 @@ void RemoteLogicHost::kill()
 {
     const std::scoped_lock lock(m_impl->mutex);
     if (m_impl->process != nullptr) {
-        TerminateProcess(m_impl->process, kKilledExit);
+        m_impl->process->terminate();
     }
 }
 
@@ -1249,7 +1223,7 @@ SelfTestResult runSelfTest(const std::filesystem::path& program, const std::file
 {
     SelfTestResult result;
     const std::string token = randomToken();
-    const std::wstring extra = L"--sandbox-self-test " + std::wstring(token.begin(), token.end());
+    const std::array<std::string, 2> extra{"--sandbox-self-test", token};
     for (const SandboxMode wanted : {SandboxMode::AppContainer, SandboxMode::Restricted}) {
         if (restrictedOnly && wanted == SandboxMode::AppContainer) {
             continue;
@@ -1261,25 +1235,26 @@ SelfTestResult runSelfTest(const std::filesystem::path& program, const std::file
             continue;
         }
         std::optional<detail::Frame> answer;
+        std::uint32_t exitCode = 0;
         {
-            detail::PipeWriter pipeOut(std::exchange(launched->toChild, nullptr));
-            detail::PipeReader pipeIn(std::exchange(launched->fromChild, nullptr));
+            detail::PipeWriter pipeOut(std::exchange(launched->toChild, detail::kInvalidPipe));
+            detail::PipeReader pipeIn(std::exchange(launched->fromChild, detail::kInvalidPipe));
             Writer probe(Kind::SelfTest);
             detail::put(probe, detail::SelfTestProbe{.token = token, .file = detail::utf8Of(probeFile), .port = port});
-            if (pipeOut.send(probe.frame()) &&
-                WaitForSingleObject(launched->process, kSelfTestWaitMs) != WAIT_OBJECT_0) {
-                TerminateProcess(launched->process, kKilledExit);
+            if (pipeOut.send(probe.frame()) && launched->process != nullptr &&
+                !launched->process->waitForExit(kSelfTestWait, exitCode)) {
+                launched->process->terminate();
             }
             answer = pipeIn.next();
         }
-        WaitForSingleObject(launched->process, kStopWaitMs);
-        DWORD exitCode = STILL_ACTIVE;
-        GetExitCodeProcess(launched->process, &exitCode);
+        if (launched->process != nullptr) {
+            static_cast<void>(launched->process->waitForExit(kStopWait, exitCode));
+        }
         detail::closeLaunched(*launched);
         std::vector<detail::SelfTestOutcome> outcomes;
         if (!answer || answer->kind != Kind::SelfTested) {
-            result.problem = std::format("gs-scripthost.exe gave no self-test answer in {} (exit code 0x{:08X})",
-                                         modeName(wanted), static_cast<std::uint32_t>(exitCode));
+            result.problem = std::format("gs-scripthost gave no self-test answer in {} (exit code 0x{:08X})",
+                                         modeName(wanted), exitCode);
             continue;
         }
         Reader in(answer->payload);

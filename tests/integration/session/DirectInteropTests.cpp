@@ -20,7 +20,14 @@
 #include "gs/protocol/DirectMedia.h"
 #include "gs/session/Session.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -53,12 +60,17 @@ std::filesystem::path g_arguments;
 
 std::string environment(const char* name)
 {
+#ifdef _WIN32
     char* value = nullptr;
     std::size_t size = 0;
     _dupenv_s(&value, &size, name);
     std::string text = value != nullptr ? value : "";
     std::free(value);
     return text;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? value : "";
+#endif
 }
 
 Token randomToken()
@@ -99,6 +111,7 @@ class JavaServer
 public:
     explicit JavaServer(const Token& token, std::wstring_view arguments = {})
     {
+#ifdef _WIN32
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         HANDLE stdinRead = nullptr;
         HANDLE stdoutWrite = nullptr;
@@ -126,15 +139,71 @@ public:
         REQUIRE(started);
         CloseHandle(process.hThread);
         m_process = process.hProcess;
+#else
+        int stdinPipe[2]{-1, -1};
+        int stdoutPipe[2]{-1, -1};
+        REQUIRE(pipe(stdinPipe) == 0);
+        REQUIRE(pipe(stdoutPipe) == 0);
+        std::vector<std::string> argvStorage;
+        argvStorage.push_back(g_java.string());
+        argvStorage.push_back("@" + g_arguments.string());
+        std::string extraArgs;
+        for (wchar_t ch : arguments) {
+            extraArgs.push_back(static_cast<char>(ch));
+        }
+        std::size_t pos = 0;
+        while (pos < extraArgs.size()) {
+            while (pos < extraArgs.size() && extraArgs[pos] == ' ') {
+                ++pos;
+            }
+            const std::size_t end = extraArgs.find(' ', pos);
+            if (pos < extraArgs.size()) {
+                argvStorage.push_back(extraArgs.substr(pos, end == std::string::npos ? end : end - pos));
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            pos = end + 1;
+        }
+        std::vector<char*> argv;
+        argv.reserve(argvStorage.size() + 1);
+        for (auto& arg : argvStorage) {
+            argv.push_back(arg.data());
+        }
+        argv.push_back(nullptr);
+
+        const pid_t pid = fork();
+        REQUIRE(pid >= 0);
+        if (pid == 0) {
+            dup2(stdinPipe[0], STDIN_FILENO);
+            dup2(stdoutPipe[1], STDOUT_FILENO);
+            close(stdinPipe[0]);
+            close(stdinPipe[1]);
+            close(stdoutPipe[0]);
+            close(stdoutPipe[1]);
+            execv(argv[0], argv.data());
+            _exit(127);
+        }
+        close(stdinPipe[0]);
+        close(stdoutPipe[1]);
+        m_stdin = stdinPipe[1];
+        m_stdout = stdoutPipe[0];
+        m_pid = pid;
+#endif
         m_reader = std::jthread([this] { readLines(); });
 
         const std::string line = "GS_TOKEN=" + platform::toHex(token) + "\n";
+#ifdef _WIN32
         DWORD written = 0;
         REQUIRE(WriteFile(m_stdin, line.data(), static_cast<DWORD>(line.size()), &written, nullptr));
+#else
+        REQUIRE(write(m_stdin, line.data(), line.size()) == static_cast<ssize_t>(line.size()));
+#endif
     }
 
     ~JavaServer()
     {
+#ifdef _WIN32
         CloseHandle(m_stdin);
         if (WaitForSingleObject(m_process, 1000) != WAIT_OBJECT_0) {
             TerminateProcess(m_process, 1);
@@ -143,6 +212,23 @@ public:
         m_reader = {};
         CloseHandle(m_stdout);
         CloseHandle(m_process);
+#else
+        if (m_stdin >= 0) {
+            close(m_stdin);
+            m_stdin = -1;
+        }
+        if (m_pid > 0 && !exited(1000ms)) {
+            kill(m_pid, SIGKILL);
+            int status = 0;
+            waitpid(m_pid, &status, 0);
+            m_pid = -1;
+        }
+        m_reader = {};
+        if (m_stdout >= 0) {
+            close(m_stdout);
+            m_stdout = -1;
+        }
+#endif
     }
 
     JavaServer(const JavaServer&) = delete;
@@ -161,7 +247,29 @@ public:
 
     bool exited(std::chrono::milliseconds timeout)
     {
+#ifdef _WIN32
         return WaitForSingleObject(m_process, static_cast<DWORD>(timeout.count())) == WAIT_OBJECT_0;
+#else
+        if (m_pid <= 0) {
+            return true;
+        }
+        const auto deadline = Clock::now() + timeout;
+        while (Clock::now() < deadline) {
+            int status = 0;
+            const pid_t done = waitpid(m_pid, &status, WNOHANG);
+            if (done == m_pid) {
+                m_pid = -1;
+                return true;
+            }
+            std::this_thread::sleep_for(10ms); // source-rule-allow R9: poll waitpid for Java test process exit
+        }
+        int status = 0;
+        if (waitpid(m_pid, &status, WNOHANG) == m_pid) {
+            m_pid = -1;
+            return true;
+        }
+        return false;
+#endif
     }
 
     std::optional<std::uint16_t> tryReady()
@@ -192,9 +300,15 @@ private:
     {
         std::string pending;
         char chunk[512];
-        DWORD read = 0;
-        while (ReadFile(m_stdout, chunk, sizeof(chunk), &read, nullptr) && read != 0) {
-            pending.append(chunk, read);
+#ifdef _WIN32
+        DWORD readCount = 0;
+        while (ReadFile(m_stdout, chunk, sizeof(chunk), &readCount, nullptr) && readCount != 0) {
+            pending.append(chunk, readCount);
+#else
+        ssize_t readCount = 0;
+        while ((readCount = ::read(m_stdout, chunk, sizeof(chunk))) > 0) {
+            pending.append(chunk, static_cast<std::size_t>(readCount));
+#endif
             for (auto end = pending.find('\n'); end != std::string::npos; end = pending.find('\n')) {
                 std::string text = pending.substr(0, end);
                 if (!text.empty() && text.back() == '\r') {
@@ -215,9 +329,15 @@ private:
         m_changed.notify_all();
     }
 
+#ifdef _WIN32
     HANDLE m_stdin = nullptr;
     HANDLE m_stdout = nullptr;
     HANDLE m_process = nullptr;
+#else
+    int m_stdin = -1;
+    int m_stdout = -1;
+    pid_t m_pid = -1;
+#endif
     std::mutex m_mutex;
     std::condition_variable m_changed;
     std::deque<std::string> m_lines;

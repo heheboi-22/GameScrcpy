@@ -20,9 +20,10 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
-
 #include <aclapi.h>
+#endif
 
 #include <QImage>
 #include <QObject>
@@ -58,8 +59,13 @@ class ListingDenied
 {
 public:
     explicit ListingDenied(const std::filesystem::path& folder)
+#if defined(_WIN32)
         : m_folder(folder.wstring())
+#else
+        : m_folder(folder)
+#endif
     {
+#if defined(_WIN32)
         if (::GetNamedSecurityInfoW(m_folder.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
                                     &m_original, nullptr, &m_descriptor) != ERROR_SUCCESS) {
             return;
@@ -74,10 +80,20 @@ public:
         m_applied = ::SetNamedSecurityInfoW(m_folder.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
                                             nullptr, denied, nullptr) == ERROR_SUCCESS;
         ::LocalFree(denied);
+#else
+        std::error_code ec;
+        m_originalPerms = std::filesystem::status(m_folder, ec).permissions();
+        if (ec) {
+            return;
+        }
+        std::filesystem::permissions(m_folder, std::filesystem::perms::none, ec);
+        m_applied = !ec;
+#endif
     }
 
     ~ListingDenied()
     {
+#if defined(_WIN32)
         if (m_applied) {
             static_cast<void>(::SetNamedSecurityInfoW(m_folder.data(), SE_FILE_OBJECT,
                                                       DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
@@ -86,6 +102,12 @@ public:
         if (m_descriptor != nullptr) {
             ::LocalFree(m_descriptor);
         }
+#else
+        if (m_applied) {
+            std::error_code ec;
+            std::filesystem::permissions(m_folder, m_originalPerms, ec);
+        }
+#endif
     }
 
     ListingDenied(const ListingDenied&) = delete;
@@ -94,9 +116,14 @@ public:
     [[nodiscard]] bool applied() const noexcept { return m_applied; }
 
 private:
+#if defined(_WIN32)
     std::wstring m_folder;
     PSECURITY_DESCRIPTOR m_descriptor = nullptr;
     PACL m_original = nullptr;
+#else
+    std::filesystem::path m_folder;
+    std::filesystem::perms m_originalPerms = std::filesystem::perms::none;
+#endif
     bool m_applied = false;
 };
 
@@ -293,6 +320,7 @@ TEST_CASE("R11: a folder that cannot be read now keeps its entry and says why")
     CHECK(rowOf().value(QStringLiteral("usable")).toBool());
 }
 
+#if defined(_WIN32)
 TEST_CASE("R11: a consent file that cannot be read says so instead of asking again as if it were new")
 {
     const Fixture fixture;
@@ -1231,3 +1259,4 @@ TEST_CASE("ADR-0112: local connections of an extension follow its permission and
     CHECK(host.localConnections("alice.deck"));
     CHECK_FALSE(host.setLocalConnections(QStringLiteral("alice.other"), true));
 }
+#endif

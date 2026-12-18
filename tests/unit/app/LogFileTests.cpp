@@ -8,7 +8,9 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 using gs::app::LogFile;
 
@@ -78,6 +80,7 @@ TEST_CASE("the file rotates by size and keeps only the newest files")
     std::filesystem::remove_all(directory);
 }
 
+#if defined(_WIN32)
 TEST_CASE("R11: a log file that cannot be rotated keeps writing to the file it has, and says once that it could not")
 {
     const auto directory = freshDirectory();
@@ -103,6 +106,7 @@ TEST_CASE("R11: a log file that cannot be rotated keeps writing to the file it h
     CHECK(lines(directory / "app.1.log") == std::vector<std::string>{"the file that cannot be replaced"});
     std::filesystem::remove_all(directory);
 }
+#endif
 
 TEST_CASE("R11: logging goes on once the folder can be written again, and the lines lost meanwhile are counted")
 {

@@ -6,7 +6,13 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -61,6 +67,7 @@ std::string shellPacket(char id, std::string_view data)
 class Output
 {
 public:
+#ifdef _WIN32
     Output()
     {
         CreatePipe(&m_readOut, &m_write, &m_attributes, 64 * 1024);
@@ -132,6 +139,93 @@ private:
     bool m_done = false;
     std::string m_out;
     std::string m_err;
+#else
+    Output()
+    {
+        std::fflush(stdout);
+        std::fflush(stderr);
+        int outPipe[2] = {-1, -1};
+        int errPipe[2] = {-1, -1};
+        if (::pipe(outPipe) == 0) {
+            m_readOut = outPipe[0];
+            m_oldOut = ::dup(STDOUT_FILENO);
+            ::dup2(outPipe[1], STDOUT_FILENO);
+            ::close(outPipe[1]);
+        }
+        if (::pipe(errPipe) == 0) {
+            m_readErr = errPipe[0];
+            m_oldErr = ::dup(STDERR_FILENO);
+            ::dup2(errPipe[1], STDERR_FILENO);
+            ::close(errPipe[1]);
+        }
+    }
+
+    ~Output()
+    {
+        static_cast<void>(finish());
+        for (int* fd : {&m_readOut, &m_readErr, &m_oldOut, &m_oldErr}) {
+            if (*fd >= 0) {
+                ::close(*fd);
+                *fd = -1;
+            }
+        }
+    }
+
+    Output(const Output&) = delete;
+    Output& operator=(const Output&) = delete;
+
+    [[nodiscard]] std::string finish()
+    {
+        if (m_done) {
+            return m_out + m_err;
+        }
+        m_done = true;
+        std::fflush(stdout);
+        std::fflush(stderr);
+        if (m_oldOut >= 0) {
+            ::dup2(m_oldOut, STDOUT_FILENO);
+            ::close(m_oldOut);
+            m_oldOut = -1;
+        }
+        if (m_oldErr >= 0) {
+            ::dup2(m_oldErr, STDERR_FILENO);
+            ::close(m_oldErr);
+            m_oldErr = -1;
+        }
+        drain(m_readOut, m_out);
+        drain(m_readErr, m_err);
+        return m_out + m_err;
+    }
+
+    [[nodiscard]] std::string out() const { return m_out; }
+    [[nodiscard]] std::string err() const { return m_err; }
+
+private:
+    static void drain(int& readFd, std::string& text)
+    {
+        if (readFd < 0) {
+            return;
+        }
+        char buffer[4096];
+        for (;;) {
+            const ssize_t got = ::read(readFd, buffer, sizeof(buffer));
+            if (got <= 0) {
+                break;
+            }
+            text.append(buffer, static_cast<std::size_t>(got));
+        }
+        ::close(readFd);
+        readFd = -1;
+    }
+
+    int m_readOut = -1;
+    int m_readErr = -1;
+    int m_oldOut = -1;
+    int m_oldErr = -1;
+    bool m_done = false;
+    std::string m_out;
+    std::string m_err;
+#endif
 };
 
 class Environment
@@ -139,6 +233,7 @@ class Environment
 public:
     explicit Environment(const char* name, const std::string& value) : m_name(name)
     {
+#ifdef _WIN32
         char buffer[64] = {};
         const DWORD length = GetEnvironmentVariableA(name, buffer, sizeof(buffer));
         if (length > 0 && length < sizeof(buffer)) {
@@ -146,11 +241,26 @@ public:
             m_old = buffer;
         }
         SetEnvironmentVariableA(name, value.c_str());
+#else
+        if (const char* existing = std::getenv(name); existing != nullptr) {
+            m_had = true;
+            m_old = existing;
+        }
+        ::setenv(name, value.c_str(), 1);
+#endif
     }
 
     ~Environment()
     {
+#ifdef _WIN32
         SetEnvironmentVariableA(m_name.c_str(), m_had ? m_old.c_str() : nullptr);
+#else
+        if (m_had) {
+            ::setenv(m_name.c_str(), m_old.c_str(), 1);
+        } else {
+            ::unsetenv(m_name.c_str());
+        }
+#endif
     }
 
     Environment(const Environment&) = delete;
@@ -168,18 +278,21 @@ struct Call {
     std::string err;
 };
 
+std::uint32_t currentProcessId()
+{
+#ifdef _WIN32
+    return static_cast<std::uint32_t>(GetCurrentProcessId());
+#else
+    return static_cast<std::uint32_t>(::getpid());
+#endif
+}
+
 Call run(std::initializer_list<std::string> arguments)
 {
     std::vector<std::wstring> kept;
     kept.reserve(arguments.size());
     for (const std::string& argument : arguments) {
-        const int size = static_cast<int>(argument.size());
-        const int length = MultiByteToWideChar(CP_UTF8, 0, argument.data(), size, nullptr, 0);
-        std::wstring wide(static_cast<std::size_t>(std::max(length, 0)), L'\0');
-        if (length > 0) {
-            MultiByteToWideChar(CP_UTF8, 0, argument.data(), size, wide.data(), length);
-        }
-        kept.push_back(std::move(wide));
+        kept.push_back(gs::cli::pathOf(argument).wstring());
     }
     std::vector<std::wstring_view> wide;
     wide.reserve(kept.size());
@@ -390,7 +503,7 @@ public:
     {
         static int counter = 0;
         m_path = std::filesystem::temp_directory_path() /
-                 std::format("gs-device-tests-{}-{}.bin", GetCurrentProcessId(), ++counter);
+                 std::format("gs-device-tests-{}-{}.bin", currentProcessId(), ++counter);
         std::ofstream file(m_path, std::ios::binary | std::ios::trunc);
         file.write(content.data(), static_cast<std::streamsize>(content.size()));
     }
@@ -477,7 +590,7 @@ TEST_CASE("R12: gs device pull writes what the phone sent")
     phone.setPullContent("the phone's file");
     std::error_code error;
     const std::filesystem::path local =
-        std::filesystem::temp_directory_path() / std::format("gs-device-pull-{}.bin", GetCurrentProcessId());
+        std::filesystem::temp_directory_path() / std::format("gs-device-pull-{}.bin", currentProcessId());
     std::filesystem::remove(local, error);
     {
         const Call call = run({"pull", "/sdcard/a.bin", gs::cli::utf8(local), "--json"});
@@ -603,7 +716,7 @@ TEST_CASE("R12: a recording that kept nothing is not announced as recorded and i
 
     std::error_code error;
     const std::filesystem::path folder =
-        std::filesystem::temp_directory_path() / std::format("gs-device-empty-{}.gsrec", GetCurrentProcessId());
+        std::filesystem::temp_directory_path() / std::format("gs-device-empty-{}.gsrec", currentProcessId());
     std::filesystem::remove_all(folder, error);
     std::filesystem::create_directories(folder);
     std::ofstream(folder / "session.json") << "{}";

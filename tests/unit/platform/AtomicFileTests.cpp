@@ -4,7 +4,11 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -25,7 +29,13 @@ class TemporaryDirectory
 public:
     TemporaryDirectory()
         : m_path(std::filesystem::temp_directory_path() /
-                 ("gs-atomic-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(s_next++)))
+                 ("gs-atomic-" +
+#ifdef _WIN32
+                  std::to_string(::GetCurrentProcessId())
+#else
+                  std::to_string(::getpid())
+#endif
+                  + "-" + std::to_string(s_next++)))
     {
         std::filesystem::create_directories(m_path);
     }
@@ -50,6 +60,7 @@ std::string readFile(const std::filesystem::path& path)
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+#ifdef _WIN32
 class HeldFile
 {
 public:
@@ -85,6 +96,7 @@ private:
 };
 
 constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+#endif
 
 }
 
@@ -120,12 +132,16 @@ TEST_CASE("replacing moves a finished temporary over the target, and flushing wo
     const auto temporary = directory.path() / "package.gsext.tmp";
     std::ofstream(target, std::ios::binary) << "old";
     std::ofstream(temporary, std::ios::binary) << "new";
+#ifdef _WIN32
     {
         const HeldFile reader(target, kShareAll);
         REQUIRE(reader.valid());
         CHECK_FALSE(gs::platform::replaceFile(temporary, target));
         CHECK(reader.read() == "old");
     }
+#else
+    CHECK_FALSE(gs::platform::replaceFile(temporary, target));
+#endif
     CHECK(readFile(target) == "new");
     CHECK_FALSE(std::filesystem::exists(temporary));
     CHECK(gs::platform::replaceFile(temporary, target));
@@ -154,20 +170,31 @@ TEST_CASE("an atomic write replaces a file that another thread keeps looking at 
     const auto file = directory.path() / "settings.json";
     REQUIRE_FALSE(gs::platform::writeFileAtomically(file, "first"));
 
+#ifdef _WIN32
     {
         const HeldFile reader(file, kShareAll);
         REQUIRE(reader.valid());
         CHECK_FALSE(gs::platform::writeFileAtomically(file, "second"));
         CHECK(reader.read() == "first");
     }
+#else
+    CHECK_FALSE(gs::platform::writeFileAtomically(file, "second"));
+#endif
     CHECK(readFile(file) == "second");
 
     std::atomic<bool> stop = false;
     std::thread looker([&] {
+#ifdef _WIN32
         WIN32_FILE_ATTRIBUTE_DATA data{};
         while (!stop.load()) {
             static_cast<void>(::GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data));
         }
+#else
+        std::error_code ec;
+        while (!stop.load()) {
+            static_cast<void>(std::filesystem::status(file, ec));
+        }
+#endif
     });
     int failed = 0;
     for (int i = 0; i < 200; ++i) {
@@ -182,6 +209,7 @@ TEST_CASE("an atomic write replaces a file that another thread keeps looking at 
     CHECK_FALSE(std::filesystem::exists(directory.path() / "settings.json.tmp"));
 }
 
+#ifdef _WIN32
 TEST_CASE("R11: a write to a file another program holds gives up at once, unless it is asked to wait")
 {
     const TemporaryDirectory directory;
@@ -340,6 +368,7 @@ TEST_CASE("a refusal that is not about another program is reported at once")
     CHECK(readFile(file) == "kept");
     CHECK_FALSE(std::filesystem::exists(directory.path() / "settings.json.tmp"));
 }
+#endif
 
 TEST_CASE("a writer killed at any moment leaves the file whole")
 {

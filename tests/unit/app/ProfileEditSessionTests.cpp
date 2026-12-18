@@ -21,7 +21,9 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <array>
 #include <filesystem>
@@ -110,6 +112,7 @@ ProfileEditor* editorFor(const gs::app::ProfileEntry& entry)
     return new ProfileEditor(*entry.profile, gs::input::ScreenGeometry{.width = 2400, .height = 1080});
 }
 
+#if defined(_WIN32)
 class HeldTemporary
 {
 public:
@@ -135,6 +138,7 @@ public:
 private:
     HANDLE m_handle;
 };
+#endif
 
 struct Windows
 {
@@ -425,6 +429,7 @@ TEST_CASE("R12: saving a copy without a name or when the profile cannot be writt
     CHECK(failed.profileId() == stranded->id);
 }
 
+#if defined(_WIN32)
 TEST_CASE("R12: a copy whose file another program holds says the file is busy and writes nothing")
 {
     const Application application;
@@ -452,6 +457,7 @@ TEST_CASE("R12: a copy whose file another program holds says the file is busy an
     held.release();
     CHECK_FALSE(std::filesystem::exists(profiles / "Copy.json"));
 }
+#endif
 
 TEST_CASE("R12: saving a copy brings the profile's logic and pictures with it and leaves the original as it was")
 {

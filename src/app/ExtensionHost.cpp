@@ -278,7 +278,8 @@ std::optional<fs::path> localPath(const QString& fileOrUrl)
     const auto letter = [](QChar c) { return (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z'); };
     const bool drive = local.size() >= 3 && letter(local.at(0)) && local.at(1) == u':' &&
                        (local.at(2) == u'/' || local.at(2) == u'\\');
-    if (!drive || local.contains(QChar::Null)) {
+    const bool posixRoot = local.startsWith(u'/') && !local.startsWith(u"//");
+    if ((!drive && !posixRoot) || local.contains(QChar::Null)) {
         return std::nullopt;
     }
     return fs::path(local.toStdWString());
@@ -337,7 +338,9 @@ QVariantMap healthOf(const ExtensionHealth& health, std::string_view id)
 
 std::optional<std::pair<fs::path, fs::path>> folderParts(const QString& folder)
 {
-    const fs::path path(folder.toStdWString());
+    QString normalized = folder;
+    normalized.replace(u'\\', u'/');
+    const fs::path path(normalized.toStdWString());
     if (folder.contains(QChar::Null) || path.has_root_path()) {
         return std::nullopt;
     }

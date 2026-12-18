@@ -3,9 +3,13 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <tlhelp32.h>
+#else
+#include <filesystem>
+#endif
 
 #include <charconv>
 #include <memory>
@@ -35,6 +39,7 @@ namespace {
 
 int threadsOfThisProcess()
 {
+#ifdef _WIN32
     const DWORD process = GetCurrentProcessId();
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
@@ -50,6 +55,15 @@ int threadsOfThisProcess()
     }
     CloseHandle(snapshot);
     return count;
+#else
+    std::error_code ec;
+    int count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/task", ec)) {
+        static_cast<void>(entry);
+        ++count;
+    }
+    return ec ? -1 : count;
+#endif
 }
 
 double millisecondsIn(const std::string& text)

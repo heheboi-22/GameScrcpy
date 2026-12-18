@@ -1,12 +1,11 @@
 #include "gs/exthost/InProcess.h"
 
 #include "MediaRing.h"
+#include "OsIpc.h"
 #include "StepWatch.h"
 #include "Store.h"
 
 #include <gamescrcpy_ext.h>
-
-#include <windows.h>
 
 #include <gs/base/JsonNesting.h>
 
@@ -751,7 +750,7 @@ struct InProcessModule::Impl {
 
     ~Impl()
     {
-        if (library == nullptr) {
+        if (!library.valid()) {
             return;
         }
         pump.reset();
@@ -788,7 +787,7 @@ struct InProcessModule::Impl {
         if (entered && described.unload != nullptr) {
             described.unload(described.context);
         }
-        FreeLibrary(library);
+        library.close();
     }
 
     Impl(const Impl&) = delete;
@@ -973,7 +972,7 @@ struct InProcessModule::Impl {
 
     bool canDestroy(std::string& why)
     {
-        if (library == nullptr) {
+        if (!library.valid()) {
             return true;
         }
         if (const std::size_t running = endJobs(); running != 0) {
@@ -1124,7 +1123,7 @@ struct InProcessModule::Impl {
         return line;
     }
 
-    HMODULE library = nullptr;
+    detail::DynamicLibrary library;
     bool entered = false;
     gs_ext_host host{};
     gs_ext_plugin described{};
@@ -1250,13 +1249,8 @@ uint64_t hostNow(void* context)
     if (const Clock* given = implOf(context).clock; given != nullptr) {
         return static_cast<uint64_t>(std::max<std::int64_t>(given->now().count(), 0));
     }
-    LARGE_INTEGER counter{};
-    LARGE_INTEGER frequency{};
-    QueryPerformanceCounter(&counter);
-    QueryPerformanceFrequency(&frequency);
-    const auto ticks = static_cast<std::uint64_t>(counter.QuadPart);
-    const auto perSecond = static_cast<std::uint64_t>(frequency.QuadPart);
-    return perSecond == 0 ? 0 : (ticks / perSecond) * 1'000'000 + (ticks % perSecond) * 1'000'000 / perSecond;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 }
 
 int32_t hostStoreGet(void* context, const char* key, size_t keySize, gs_ext_result* value)
@@ -2665,8 +2659,7 @@ bool InProcessModule::stillLoaded(const std::filesystem::path& dll)
     if (error) {
         return false;
     }
-    HMODULE loaded = nullptr;
-    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, full.c_str(), &loaded) != 0;
+    return detail::DynamicLibrary::isLoaded(full);
 }
 
 std::unique_ptr<InProcessModule> InProcessModule::load(InProcessOptions options, std::string& problem)
@@ -2674,19 +2667,18 @@ std::unique_ptr<InProcessModule> InProcessModule::load(InProcessOptions options,
     std::error_code error;
     const std::filesystem::path dll = std::filesystem::absolute(options.dll, error);
     if (error) {
-        problem = "the DLL path cannot be resolved";
+        problem = "the extension library path cannot be resolved";
         return nullptr;
     }
     auto impl = std::make_unique<Impl>(options);
-    impl->library =
-        LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (impl->library == nullptr) {
-        problem = "Windows could not load the DLL (error " + std::to_string(GetLastError()) + ")";
+    std::optional<detail::DynamicLibrary> loaded = detail::DynamicLibrary::open(dll, problem);
+    if (!loaded) {
         return nullptr;
     }
-    const auto entry = reinterpret_cast<gs_ext_main_function>(GetProcAddress(impl->library, "gs_ext_main"));
+    impl->library = std::move(*loaded);
+    const auto entry = reinterpret_cast<gs_ext_main_function>(impl->library.symbol("gs_ext_main"));
     if (entry == nullptr) {
-        problem = GetProcAddress(impl->library, "gs_ext_entry") != nullptr
+        problem = impl->library.symbol("gs_ext_entry") != nullptr
                       ? "the DLL was made for an older GameScrcpy (interface version 1); its author has to build it "
                         "again with the current SDK"
                       : "the DLL does not export gs_ext_main";
@@ -3428,15 +3420,13 @@ std::shared_ptr<MediaStream> InProcessModule::openSourceWith(MediaKind kind, std
             d.mediaStreams.size() < kMostStreams) {
             stream = ++d.nextStream;
             box = std::make_shared<detail::StreamBox>(
-                stream, static_cast<HANDLE>(hooks.wake),
+                stream, hooks.wake,
                 detail::StreamBox::Hooks{.made = std::move(hooks.made), .ended = std::move(hooks.ended)});
             d.mediaStreams.emplace(stream, Impl::Stream{.kind = kind, .index = source, .box = box});
         }
     }
     if (box == nullptr) {
-        if (hooks.wake != nullptr) {
-            CloseHandle(static_cast<HANDLE>(hooks.wake));
-        }
+        detail::closeHandle(hooks.wake);
         return nullptr;
     }
     const std::string name(id);

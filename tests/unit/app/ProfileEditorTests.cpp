@@ -6,7 +6,9 @@
 
 #include <doctest/doctest.h>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <QByteArray>
 #include <QDir>
@@ -1189,6 +1191,7 @@ TEST_CASE("profile editor: an unreadable defaults file is kept aside, and one fr
     std::filesystem::remove(aside, ignored);
 }
 
+#if defined(_WIN32)
 TEST_CASE("profile editor: a default set while another program holds the file is kept, and written once it is free")
 {
     const std::filesystem::path file = freshFile("gs-component-defaults-busy.json");
@@ -1246,6 +1249,7 @@ TEST_CASE("profile editor: a default set while another program holds the file is
     std::error_code ignored;
     std::filesystem::remove(file, ignored);
 }
+#endif
 
 TEST_CASE("profile editor: a hand-edited default that does not fit is ignored and the factory one is used")
 {

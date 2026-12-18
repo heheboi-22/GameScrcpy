@@ -8,8 +8,10 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#ifdef _WIN32
 #include <d3d11.h>
 #include <wrl/client.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -29,7 +31,9 @@ using gs::media::LumaSampler;
 using gs::media::LumaSpot;
 using gs::media::VideoDecoder;
 using gs::media::VideoFrame;
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace {
 
@@ -66,6 +70,7 @@ std::vector<std::uint8_t> readRecording(const char* name)
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+#ifdef _WIN32
 struct Readings final : FrameSink {
     explicit Readings(ID3D11Device* device) : sampler(device) {}
 
@@ -98,6 +103,7 @@ std::vector<std::vector<LumaReading>> readingsOf(const char* recordingName, ID3D
     hardware = sink.hardware;
     return sink.made;
 }
+#endif
 
 }
 
@@ -136,6 +142,7 @@ TEST_CASE("luma readings: none for formats the decoder does not make")
     av_frame_free(&frame);
 }
 
+#ifdef _WIN32
 TEST_CASE("luma readings: a picture the GPU decoded reads the same as decoded in software")
 {
     ComPtr<ID3D11Device> device;
@@ -160,3 +167,4 @@ TEST_CASE("luma readings: a picture the GPU decoded reads the same as decoded in
         CHECK(fromGpu[i] == fromSoftware[i]);
     }
 }
+#endif

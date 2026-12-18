@@ -1,7 +1,10 @@
 #pragma once
 
+#include <span>
+#include <string>
+
 namespace gs::scripthost {
 
-[[nodiscard]] int serve(int argc, wchar_t** argv);
+[[nodiscard]] int serve(std::span<const std::string> args);
 
 }

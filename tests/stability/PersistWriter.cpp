@@ -8,7 +8,13 @@
 #include <QString>
 #include <QStringList>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstddef>
@@ -36,20 +42,40 @@ class SharedProgress
 {
 public:
     explicit SharedProgress(const char* name)
+#if defined(_WIN32)
         : m_mapping(::OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name))
         , m_view(m_mapping != nullptr ? ::MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(WriterProgress))
                                       : nullptr)
+#else
+        : m_fd(::shm_open(name, O_RDWR, 0600))
+        , m_view(m_fd >= 0 ? ::mmap(nullptr, sizeof(WriterProgress), PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0)
+                           : nullptr)
+#endif
     {
+#if !defined(_WIN32)
+        if (m_view == MAP_FAILED) {
+            m_view = nullptr;
+        }
+#endif
     }
 
     ~SharedProgress()
     {
+#if defined(_WIN32)
         if (m_view != nullptr) {
             ::UnmapViewOfFile(m_view);
         }
         if (m_mapping != nullptr) {
             ::CloseHandle(m_mapping);
         }
+#else
+        if (m_view != nullptr) {
+            ::munmap(m_view, sizeof(WriterProgress));
+        }
+        if (m_fd >= 0) {
+            ::close(m_fd);
+        }
+#endif
     }
 
     SharedProgress(const SharedProgress&) = delete;
@@ -58,7 +84,11 @@ public:
     [[nodiscard]] WriterProgress* get() const noexcept { return static_cast<WriterProgress*>(m_view); }
 
 private:
+#if defined(_WIN32)
     HANDLE m_mapping;
+#else
+    int m_fd;
+#endif
     void* m_view;
 };
 

@@ -6,8 +6,13 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#else
+#include <filesystem>
+#include <fstream>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -152,6 +157,7 @@ SessionFailure failureOf(FailureKind kind, std::string detail)
 
 int sessionThreads()
 {
+#ifdef _WIN32
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     THREADENTRY32 entry{};
     entry.dwSize = sizeof(entry);
@@ -175,6 +181,18 @@ int sessionThreads()
     }
     CloseHandle(snapshot);
     return count;
+#else
+    int count = 0;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/task", ec)) {
+        std::ifstream comm(entry.path() / "comm");
+        std::string name;
+        if (std::getline(comm, name) && name.starts_with("gs-")) {
+            ++count;
+        }
+    }
+    return count;
+#endif
 }
 
 bool waitForSessionThreads(int expected)

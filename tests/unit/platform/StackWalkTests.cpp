@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +18,7 @@
 
 using namespace std::chrono_literals;
 
+#ifdef _WIN32
 namespace {
 
 HANDLE g_release = nullptr;
@@ -100,13 +103,15 @@ TEST_CASE("R12: prewarming the symbol reader twice is harmless and the walked st
     CHECK(gs::platform::currentThreadId() == ::GetCurrentThreadId());
     CHECK_FALSE(walkAWaitingThread().empty());
 }
+#endif
 
 TEST_CASE("R12: no thread id and a limit of zero give no frames")
 {
     CHECK(gs::platform::stackOfThread(0, 8).empty());
-    CHECK(gs::platform::stackOfThread(::GetCurrentThreadId(), 0).empty());
+    CHECK(gs::platform::stackOfThread(gs::platform::currentThreadId(), 0).empty());
 }
 
+#ifdef _WIN32
 TEST_CASE("R12: a thread that holds the process heap lock is walked and left running")
 {
     g_locked = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -158,3 +163,4 @@ TEST_CASE("R12: a thread that holds the process heap lock is walked and left run
     REQUIRE_FALSE(stack.empty());
     CHECK(hasModule(stack, "gs_platform_tests"));
 }
+#endif

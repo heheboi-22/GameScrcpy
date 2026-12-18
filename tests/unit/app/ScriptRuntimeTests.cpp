@@ -15,18 +15,22 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QObject>
+#include <QPainter>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTranslator>
@@ -486,6 +490,7 @@ FramePtr buttonsPicture(int width, int height)
 
 FramePtr textPicture(int width, int height, std::wstring_view text)
 {
+#if defined(_WIN32)
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
@@ -528,6 +533,36 @@ FramePtr textPicture(int width, int height, std::wstring_view text)
     DeleteObject(bitmap);
     DeleteDC(dc);
     return frame;
+#else
+    QImage image(width, height, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+        QFont font;
+        font.setPixelSize(28);
+        painter.setFont(font);
+        painter.setPen(Qt::black);
+        painter.drawText(QRect(40, 40, width - 40, height - 40), Qt::AlignLeft | Qt::AlignTop,
+                         QString::fromWCharArray(text.data(), static_cast<qsizetype>(text.size())));
+    }
+    FramePtr frame = noisyPicture(width, height);
+    frame->colorspace = AVCOL_SPC_BT709;
+    frame->color_range = AVCOL_RANGE_MPEG;
+    for (int y = 0; y < height; ++y) {
+        const auto* row = image.constScanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4;
+            const int grey = (pixel[0] + pixel[1] + pixel[2]) / 3;
+            frame->data[0][y * frame->linesize[0] + x] = static_cast<std::uint8_t>(16 + grey * 219 / 255);
+        }
+    }
+    for (int y = 0; y < (height + 1) / 2; ++y) {
+        std::fill_n(frame->data[1] + y * frame->linesize[1], (width + 1) / 2, std::uint8_t{128});
+        std::fill_n(frame->data[2] + y * frame->linesize[2], (width + 1) / 2, std::uint8_t{128});
+    }
+    return frame;
+#endif
 }
 
 constexpr std::uint16_t kSpace = 0x39;
@@ -1127,6 +1162,7 @@ TEST_CASE("a store file that is not a JSON object is kept aside and the logic st
     CHECK(logic.failures.isEmpty());
 }
 
+#if defined(_WIN32)
 TEST_CASE("a broken store file another program holds for a moment is still kept aside once it lets go (ADR-0058, ADR-0081)")
 {
     const Application app;
@@ -1164,7 +1200,9 @@ TEST_CASE("a broken store file another program holds for a moment is still kept 
     CHECK(logic.busy == 0);
     CHECK(logic.failures.isEmpty());
 }
+#endif
 
+#if defined(_WIN32)
 TEST_CASE("a broken store file another program keeps holding is not saved over, and is set aside on the next load (ADR-0058, ADR-0081)")
 {
     const Application app;
@@ -1209,7 +1247,9 @@ TEST_CASE("a broken store file another program keeps holding is not saved over, 
     CHECK(logic.busy == 1);
     CHECK(logic.failures.isEmpty());
 }
+#endif
 
+#if defined(_WIN32)
 TEST_CASE("a store file another program keeps from being read is left alone for the run (ADR-0058, ADR-0081)")
 {
     const Application app;
@@ -1246,6 +1286,7 @@ TEST_CASE("a store file another program keeps from being read is left alone for 
     CHECK(logic.busy == 1);
     CHECK(logic.failures.isEmpty());
 }
+#endif
 
 TEST_CASE("logic shows toasts and questions in the mirror window and gets the answers back (ADR-0082)")
 {
@@ -1426,6 +1467,7 @@ controls.fire.onPress(() => {
     CHECK(taskAsked == QStringList{on, off});
 }
 
+#if defined(_WIN32)
 TEST_CASE("a store save that another program blocks is reported and the next save writes everything (ADR-0058)")
 {
     const Application app;
@@ -1454,6 +1496,7 @@ TEST_CASE("a store save that another program blocks is reported and the next sav
     CHECK(logic.runtime.running());
     CHECK(logic.failures.isEmpty());
 }
+#endif
 
 TEST_CASE("logic hears the phone's screen turn, and facts that keep the rotation are not a turn (ADR-0091)")
 {

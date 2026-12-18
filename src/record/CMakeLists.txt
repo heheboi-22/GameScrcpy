@@ -9,7 +9,6 @@ add_library(gs_record STATIC
     src/MediaFile.cpp
     src/Mp4Export.cpp
     src/Operations.cpp
-    src/Pictures.cpp
     src/Pictures.h
     src/RecordedAudio.cpp
     src/RecordedVision.cpp
@@ -18,9 +17,21 @@ add_library(gs_record STATIC
 )
 add_library(gs::record ALIAS gs_record)
 
+if(WIN32)
+    target_sources(gs_record PRIVATE src/windows/Pictures.cpp)
+elseif(UNIX AND NOT APPLE)
+    target_sources(gs_record PRIVATE src/linux/Pictures.cpp)
+endif()
+
 target_include_directories(gs_record PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(gs_record PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(gs_record
     PUBLIC gs::base gs::protocol gs::script gs::media
-    PRIVATE gs::platform gs::vision FFmpeg::avformat FFmpeg::avcodec windowscodecs ole32
+    PRIVATE gs::platform gs::vision FFmpeg::avformat FFmpeg::avcodec
 )
+if(WIN32)
+    target_link_libraries(gs_record PRIVATE windowscodecs ole32)
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(gs_record PRIVATE FFmpeg::avutil FFmpeg::swscale)
+endif()
 gs_apply_compiler_policy(gs_record)

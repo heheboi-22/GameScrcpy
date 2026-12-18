@@ -706,16 +706,22 @@ TEST_CASE("installs started on the page show their progress, report the result a
     FakePhone phone;
     AppCatalog catalog(pathOf(dir), phone.source());
     watch(catalog, reports);
-    CHECK(catalog.install({QUrl::fromLocalFile(QStringLiteral("C:/apks/game.apk"))}) == 0);
+#if defined(_WIN32)
+    const QString apkPath = QStringLiteral("C:/apks/game.apk");
+    const QString notesPath = QStringLiteral("C:/apks/notes.txt");
+#else
+    const QString apkPath = QStringLiteral("/tmp/apks/game.apk");
+    const QString notesPath = QStringLiteral("/tmp/apks/notes.txt");
+#endif
+    CHECK(catalog.install({QUrl::fromLocalFile(apkPath)}) == 0);
     catalog.setActions(phone.actions());
     catalog.open(QStringLiteral("A"));
     catalog.listed(QStringLiteral("A"), phone.lists[0], {entry("com.a", "A", 1)});
 
-    CHECK(catalog.install({QUrl::fromLocalFile(QStringLiteral("C:/apks/game.apk")),
-                           QUrl::fromLocalFile(QStringLiteral("C:/apks/notes.txt")),
+    CHECK(catalog.install({QUrl::fromLocalFile(apkPath), QUrl::fromLocalFile(notesPath),
                            QUrl(QStringLiteral("https://example.com/remote.apk"))}) == 1);
     REQUIRE(phone.installs.size() == 1);
-    CHECK(phone.installs[0].second == QStringLiteral("C:/apks/game.apk"));
+    CHECK(phone.installs[0].second == apkPath);
     CHECK(reports == QStringList{QStringLiteral("warn ") +
                                  AppCatalog::tr("Only APK files on this computer can be installed")});
     const quint64 id = phone.installs[0].first;
@@ -740,7 +746,7 @@ TEST_CASE("installs started on the page show their progress, report the result a
     CHECK(reports.size() == 2);
     CHECK(phone.lists.size() == lists + 2);
 
-    REQUIRE(catalog.install({QUrl::fromLocalFile(QStringLiteral("C:/apks/game.apk"))}) == 1);
+    REQUIRE(catalog.install({QUrl::fromLocalFile(apkPath)}) == 1);
     catalog.installUpdated(gs::app::installUpdate(phone.installs.back().first, QStringLiteral("A"), name,
                                                   QStringLiteral("failed"), 200, 200, QStringLiteral("Not a valid APK")));
     CHECK(reports.back() == QStringLiteral("bad ") + AppCatalog::tr("Could not install %1: %2")
@@ -750,7 +756,7 @@ TEST_CASE("installs started on the page show their progress, report the result a
     phone.availability.connected = false;
     phone.availability.online = false;
     catalog.availabilityChanged(QStringLiteral("A"));
-    CHECK(catalog.install({QUrl::fromLocalFile(QStringLiteral("C:/apks/game.apk"))}) == 0);
+    CHECK(catalog.install({QUrl::fromLocalFile(apkPath)}) == 0);
     CHECK(phone.installs.size() == 2);
 }
 
@@ -775,9 +781,14 @@ TEST_CASE("R10: an APK installs while the phone is only on adb, and the page say
           AppCatalog::tr("Connect without mirroring to see the app list. Installing APKs works without it."));
     CHECK(phone.lists.empty());
 
-    REQUIRE(catalog.install({QUrl::fromLocalFile(QStringLiteral("C:/apks/game.apk"))}) == 1);
+#if defined(_WIN32)
+    const QString apkPath = QStringLiteral("C:/apks/game.apk");
+#else
+    const QString apkPath = QStringLiteral("/tmp/apks/game.apk");
+#endif
+    REQUIRE(catalog.install({QUrl::fromLocalFile(apkPath)}) == 1);
     REQUIRE(phone.installs.size() == 1);
-    CHECK(phone.installs[0].second == QStringLiteral("C:/apks/game.apk"));
+    CHECK(phone.installs[0].second == apkPath);
 
     catalog.installUpdated(gs::app::installUpdate(phone.installs[0].first, QStringLiteral("A"),
                                                   QStringLiteral("game.apk"), QStringLiteral("done"), 1, 1, {}));

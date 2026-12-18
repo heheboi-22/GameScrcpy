@@ -32,7 +32,12 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#if !defined(_WIN32)
+#include <signal.h>
+#include <unistd.h>
+#endif
 #include <map>
 #include <memory>
 #include <mutex>
@@ -43,8 +48,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
 #include <windows.h>
 #include <tlhelp32.h>
+#endif
 
 using namespace gs;
 using namespace gs::app;
@@ -386,6 +393,7 @@ private:
 
 int stopSandboxes()
 {
+#if defined(_WIN32)
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         return 0;
@@ -406,6 +414,42 @@ int stopSandboxes()
     }
     CloseHandle(snapshot);
     return stopped;
+#else
+    const pid_t self = ::getpid();
+    int stopped = 0;
+    std::error_code ec;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator("/proc", ec)) {
+        if (!entry.is_directory(ec)) {
+            continue;
+        }
+        const std::string name = entry.path().filename().string();
+        if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            continue;
+        }
+        const pid_t pid = static_cast<pid_t>(std::stol(name));
+        if (pid <= 0 || pid == self) {
+            continue;
+        }
+        std::ifstream commFile(entry.path() / "comm");
+        std::string comm;
+        if (!std::getline(commFile, comm) || comm != "gs-scripthost") {
+            continue;
+        }
+        std::ifstream statusFile(entry.path() / "status");
+        std::string line;
+        pid_t ppid = -1;
+        while (std::getline(statusFile, line)) {
+            if (line.starts_with("PPid:")) {
+                ppid = static_cast<pid_t>(std::stol(line.substr(5)));
+                break;
+            }
+        }
+        if (ppid == self && ::kill(pid, SIGKILL) == 0) {
+            ++stopped;
+        }
+    }
+    return stopped;
+#endif
 }
 
 }

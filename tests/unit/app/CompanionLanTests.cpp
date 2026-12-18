@@ -3,8 +3,20 @@
 #include "CompanionLink.h"
 #include "Settings.h"
 
+#if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+using SOCKET = int;
+inline constexpr SOCKET INVALID_SOCKET = -1;
+inline constexpr int SD_BOTH = SHUT_RDWR;
+inline int closesocket(SOCKET s) { return ::close(s); }
+#endif
 
 #include <gs/platform/Crypto.h>
 #include <gs/protocol/Codec.h>
@@ -154,11 +166,18 @@ class LanPhone
 public:
     explicit LanPhone(std::uint16_t port)
     {
+#if defined(_WIN32)
         WSADATA data{};
         WSAStartup(MAKEWORD(2, 2), &data);
+#endif
         m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#if defined(_WIN32)
         const DWORD timeout = 5000;
         setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+        const timeval timeout{.tv_sec = 5, .tv_usec = 0};
+        setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -169,7 +188,9 @@ public:
     ~LanPhone()
     {
         closesocket(m_socket);
+#if defined(_WIN32)
         WSACleanup();
+#endif
     }
 
     LanPhone(const LanPhone&) = delete;

@@ -7,9 +7,11 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <objbase.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -32,6 +34,7 @@ using gs::protocol::MediaKind;
 using gs::protocol::MediaPacket;
 using namespace std::chrono_literals;
 
+#ifdef _WIN32
 namespace {
 
 class Apartment
@@ -120,6 +123,7 @@ double averageLuma(const AVFrame& frame, int left, int width)
 }
 
 }
+#endif
 
 TEST_CASE("the H.264 parameter sets are taken from the first key frame, each behind a four-byte start code")
 {
@@ -139,6 +143,7 @@ TEST_CASE("the AAC configuration names AAC-LC, the sample rate and the channels"
     CHECK(gs::capture::aacConfig(12'345, 2) == std::vector<std::uint8_t>{0x11, 0x90});
 }
 
+#ifdef _WIN32
 TEST_CASE("the recording encoder turns the cropped part of the pictures into H.264 that decodes to the same picture")
 {
     Packets packets;
@@ -297,3 +302,5 @@ TEST_CASE("the recording sound encoder gives the AAC configuration first, then A
     }
     CHECK(encoder.problem().empty());
 }
+
+#endif

@@ -9,11 +9,13 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <d3d11.h>
 #include <objbase.h>
 #include <wrl/client.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -36,6 +38,7 @@ using gs::capture::SampleKind;
 using gs::capture::SampleSink;
 using gs::capture::Subtype;
 using gs::media::VideoFrame;
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -422,6 +425,7 @@ TEST_CASE("a card picture that is already a GPU texture is shown without a copy 
         CHECK(watched.expired());
     }
 }
+#endif
 
 TEST_CASE("R11: a full H.264 queue keeps the newest key frame and drops only the packets before it")
 {
@@ -457,6 +461,7 @@ TEST_CASE("R11: a full H.264 queue keeps the newest key frame and drops only the
     CHECK(waitingOnKey.drop == 0);
 }
 
+#ifdef _WIN32
 TEST_CASE("R11: the H.264 path counts the packets it drops while it waits for a key frame")
 {
     const std::vector<std::uint8_t> oneSlice{0, 0, 1, 0x41};
@@ -515,3 +520,5 @@ TEST_CASE("R11: a capture problem goes away when pictures come again, and says h
         CHECK_FALSE(feed.problemSince().has_value());
     }
 }
+
+#endif

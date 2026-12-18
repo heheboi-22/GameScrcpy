@@ -1,12 +1,13 @@
 #include "gs/exthost/Hosted.h"
 
 #include "Channel.h"
-#include "MediaRing.h"
-#include "TapSection.h"
+#include "HostProcess.h"
 #include "ImageSection.h"
-#include "Container.h"
+#include "MediaRing.h"
+#include "OsIpc.h"
 #include "StepWatch.h"
 #include "Store.h"
+#include "TapSection.h"
 #include "Wire.h"
 
 #include <nlohmann/json.hpp>
@@ -32,12 +33,10 @@ namespace {
 
 using Steady = std::chrono::steady_clock;
 
-constexpr DWORD kPollMs = 250;
-constexpr DWORD kStopWaitMs = 2'000;
+constexpr std::chrono::milliseconds kPollMs{250};
+constexpr std::chrono::milliseconds kStopWaitMs{2'000};
 constexpr std::chrono::milliseconds kClaimWantedWait{1'000};
 constexpr std::size_t kStreamWindow = 128 * 1024;
-constexpr UINT kStoppedExit = 9;
-constexpr std::array<DWORD, 3> kSessionEndExits{0xC000013AUL, 0x40010004UL, 0xC0000142UL};
 constexpr int kWarning = 1;
 constexpr std::size_t kMostContainedLines = 200;
 constexpr std::size_t kMostContainedNotices = 3;
@@ -48,11 +47,6 @@ constexpr std::size_t kMostContainedInputs = 2 * kMostInputSources * kMostInputE
 constexpr std::chrono::seconds kPaceWindow{1};
 constexpr std::chrono::seconds kLateStepLogWindow{60};
 constexpr std::chrono::seconds kNoticeWindow{10};
-constexpr std::array<std::wstring_view, 14> kContainedVariables{
-    L"ComSpec",          L"LOCALAPPDATA",          L"NUMBER_OF_PROCESSORS", L"OS",
-    L"PATHEXT",          L"PROCESSOR_ARCHITECTURE", L"PROCESSOR_IDENTIFIER", L"PROCESSOR_LEVEL",
-    L"PROCESSOR_REVISION", L"SystemDrive",         L"SystemRoot",           L"TEMP",
-    L"TMP",              L"windir"};
 
 class Pace
 {
@@ -93,33 +87,6 @@ private:
     std::size_t m_count = 0;
 };
 
-std::wstring containedEnvironment()
-{
-    std::vector<std::wstring> entries;
-    for (const std::wstring_view name : kContainedVariables) {
-        std::array<wchar_t, 1024> value{};
-        const std::wstring key(name);
-        const DWORD size = GetEnvironmentVariableW(key.c_str(), value.data(), static_cast<DWORD>(value.size()));
-        if (size > 0 && size < value.size()) {
-            entries.push_back(key + L"=" + std::wstring(value.data(), size));
-        }
-    }
-    if (const std::wstring system = detail::systemFolder(); !system.empty()) {
-        entries.push_back(L"Path=" + system);
-    }
-    std::ranges::sort(entries, [](const std::wstring& left, const std::wstring& right) {
-        return CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(),
-                                    static_cast<int>(right.size()), TRUE) == CSTR_LESS_THAN;
-    });
-    std::wstring block;
-    for (const std::wstring& entry : entries) {
-        block += entry;
-        block += L'\0';
-    }
-    block += L'\0';
-    return block;
-}
-
 std::string utf8(const std::filesystem::path& path)
 {
     const std::u8string text = path.u8string();
@@ -132,128 +99,16 @@ bool drawable(const Shape& shape)
            validUtf8(shape.text);
 }
 
-std::wstring quoted(const std::filesystem::path& path)
-{
-    std::wstring text = path.wstring();
-    while (!text.empty() && (text.back() == L'\\' || text.back() == L'/')) {
-        text.pop_back();
-    }
-    return L"\"" + text + L"\"";
-}
-
-HANDLE sharedJob()
-{
-    static const HANDLE job = [] {
-        const HANDLE made = CreateJobObjectW(nullptr, nullptr);
-        if (made != nullptr) {
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-            limits.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-            SetInformationJobObject(made, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-        }
-        return made;
-    }();
-    return job;
-}
-
 struct Instance {
     detail::Channel channel;
-    HANDLE process = nullptr;
-    HANDLE job = nullptr;
+    detail::HostProcess process;
 };
-
-std::optional<Instance> launchContained(const HostedOptions& options, detail::Channel channel, std::string& problem)
-{
-    const PSID sid = detail::containerSid(options.container, problem);
-    if (sid == nullptr || !detail::openToContainers(options.program, problem) ||
-        !detail::openToContainer(options.readable.empty() ? options.dll.parent_path() : options.readable, options.dll,
-                                 sid, problem)) {
-        return std::nullopt;
-    }
-    const std::array<HANDLE, 3> sources = channel.handles();
-    std::array<HANDLE, 3> copies{};
-    bool made = true;
-    for (std::size_t index = 0; index < sources.size() && made; ++index) {
-        made = DuplicateHandle(GetCurrentProcess(), sources[index], GetCurrentProcess(), &copies[index], 0, TRUE,
-                               DUPLICATE_SAME_ACCESS) != FALSE;
-    }
-    PROCESS_INFORMATION started{};
-    DWORD error = made ? ERROR_SUCCESS : GetLastError();
-    if (made) {
-        std::wstring command =
-            L"\"" + options.program.wstring() + L"\" --channel " + detail::handleText(copies) + L" --sandbox restricted";
-        SIZE_T size = 0;
-        InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
-        std::vector<std::byte> storage(size);
-        auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        SECURITY_CAPABILITIES capabilities{};
-        capabilities.AppContainerSid = sid;
-        made = InitializeProcThreadAttributeList(attributes, 2, 0, &size) != FALSE;
-        if (made) {
-            made = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, copies.data(),
-                                             sizeof(HANDLE) * copies.size(), nullptr, nullptr) != FALSE &&
-                   UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities,
-                                             sizeof(capabilities), nullptr, nullptr) != FALSE;
-            if (made) {
-                STARTUPINFOEXW startup{};
-                startup.StartupInfo.cb = sizeof(startup);
-                startup.lpAttributeList = attributes;
-                const std::wstring folder = detail::systemFolder();
-                std::wstring environment = containedEnvironment();
-                made = CreateProcessW(options.program.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW |
-                                          CREATE_UNICODE_ENVIRONMENT,
-                                      environment.data(), folder.empty() ? nullptr : folder.c_str(),
-                                      &startup.StartupInfo, &started) != FALSE;
-            }
-            error = made ? ERROR_SUCCESS : GetLastError();
-            DeleteProcThreadAttributeList(attributes);
-        } else {
-            error = GetLastError();
-        }
-    }
-    for (const HANDLE copy : copies) {
-        if (copy != nullptr) {
-            CloseHandle(copy);
-        }
-    }
-    if (!made) {
-        problem = "gs-exthost.exe could not be started in the extension's AppContainer (error " + std::to_string(error) +
-                  ")";
-        return std::nullopt;
-    }
-    HANDLE job = detail::containerJob(true);
-    bool placed = job != nullptr && AssignProcessToJobObject(job, started.hProcess) != FALSE;
-    DWORD placing = placed ? ERROR_SUCCESS : GetLastError();
-    if (!placed && placing == ERROR_INVALID_PARAMETER) {
-        if (job != nullptr) {
-            CloseHandle(job);
-        }
-        job = detail::containerJob(false);
-        placed = job != nullptr && AssignProcessToJobObject(job, started.hProcess) != FALSE;
-        placing = placed ? ERROR_SUCCESS : GetLastError();
-    }
-    if (!placed) {
-        problem = "gs-exthost.exe could not be put in the job of the extension's AppContainer (error " +
-                  std::to_string(placing) + ")";
-        TerminateProcess(started.hProcess, kStoppedExit);
-        CloseHandle(started.hThread);
-        CloseHandle(started.hProcess);
-        if (job != nullptr) {
-            CloseHandle(job);
-        }
-        return std::nullopt;
-    }
-    ResumeThread(started.hThread);
-    CloseHandle(started.hThread);
-    return Instance{std::move(channel), started.hProcess, job};
-}
 
 std::optional<Instance> launch(const HostedOptions& options, std::string& problem)
 {
     std::optional<detail::Channel> channel = detail::Channel::create();
     if (!channel) {
-        problem = "the channel to gs-exthost.exe could not be made";
+        problem = "the channel to gs-exthost could not be made";
         return std::nullopt;
     }
     detail::WireWriter start;
@@ -266,66 +121,14 @@ std::optional<Instance> launch(const HostedOptions& options, std::string& proble
     start.text(options.settings.size() <= kMostSettingsBytes ? std::string_view(options.settings) : std::string_view());
     start.inputs(options.inputs);
     if (!channel->toHost().write(detail::Kind::Start, 0, start.bytes())) {
-        problem = "the start of gs-exthost.exe could not be written";
+        problem = "the start of gs-exthost could not be written";
         return std::nullopt;
     }
-    if (!options.container.empty()) {
-        return launchContained(options, std::move(*channel), problem);
-    }
-    const std::array<HANDLE, 3> sources = channel->handles();
-    std::array<HANDLE, 3> copies{};
-    bool made = true;
-    for (std::size_t index = 0; index < sources.size() && made; ++index) {
-        made = DuplicateHandle(GetCurrentProcess(), sources[index], GetCurrentProcess(), &copies[index], 0, TRUE,
-                               DUPLICATE_SAME_ACCESS) != FALSE;
-    }
-    PROCESS_INFORMATION started{};
-    DWORD error = ERROR_SUCCESS;
-    if (made) {
-        std::wstring command = L"\"" + options.program.wstring() + L"\" --channel " + detail::handleText(copies) +
-                               L" --parent " + std::to_wstring(GetCurrentProcessId());
-        if (!options.crashes.empty()) {
-            command += L" --crashes " + quoted(options.crashes) + L" --log " + quoted(options.logFile);
-        }
-        SIZE_T size = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-        std::vector<std::byte> storage(size);
-        auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        made = InitializeProcThreadAttributeList(attributes, 1, 0, &size) != FALSE;
-        if (made) {
-            made = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, copies.data(),
-                                             sizeof(HANDLE) * copies.size(), nullptr, nullptr) != FALSE;
-            if (made) {
-                STARTUPINFOEXW startup{};
-                startup.StartupInfo.cb = sizeof(startup);
-                startup.lpAttributeList = attributes;
-                const std::wstring folder = options.program.parent_path().wstring();
-                made = CreateProcessW(options.program.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
-                                      folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo,
-                                      &started) != FALSE;
-            }
-            error = made ? ERROR_SUCCESS : GetLastError();
-            DeleteProcThreadAttributeList(attributes);
-        }
-    } else {
-        error = GetLastError();
-    }
-    for (const HANDLE copy : copies) {
-        if (copy != nullptr) {
-            CloseHandle(copy);
-        }
-    }
-    if (!made) {
-        problem = "gs-exthost.exe could not be started (error " + std::to_string(error) + ")";
+    std::optional<detail::HostProcess> started = detail::HostProcess::launch(options, *channel, problem);
+    if (!started) {
         return std::nullopt;
     }
-    if (const HANDLE job = sharedJob(); job != nullptr) {
-        AssignProcessToJobObject(job, started.hProcess);
-    }
-    ResumeThread(started.hThread);
-    CloseHandle(started.hThread);
-    return Instance{std::move(*channel), started.hProcess};
+    return Instance{std::move(*channel), std::move(*started)};
 }
 
 }
@@ -335,7 +138,7 @@ struct HostedModule::Impl {
 
     explicit Impl(HostedOptions given)
         : options(std::move(given))
-        , wake(CreateEventW(nullptr, FALSE, FALSE, nullptr))
+        , wake(detail::createWakeEvent())
     {
         claimLink->impl = this;
         if (!options.container.empty()) {
@@ -353,32 +156,25 @@ struct HostedModule::Impl {
             const std::scoped_lock lock(mutex);
             closing = true;
             if (channel && channel->toHost().write(detail::Kind::Stop, 0, {})) {
-                SetEvent(channel->toHostEvent());
+                detail::signalWakeEvent(channel->toHostEvent());
             }
         }
         reader.request_stop();
-        if (wake != nullptr) {
-            SetEvent(wake);
-        }
+        detail::signalWakeEvent(wake);
         if (reader.joinable()) {
             reader.join();
         }
         failJobs("the extension stopped before the job ended");
         failStreams("the extension stopped");
         endStreams("the extension stopped");
-        if (process != nullptr) {
-            if (WaitForSingleObject(process, kStopWaitMs) != WAIT_OBJECT_0) {
+        if (process.valid()) {
+            if (!process.waitForExit(kStopWaitMs)) {
                 stopReason = StopReason::Closing;
-                TerminateProcess(process, kStoppedExit);
+                process.terminate();
             }
-            CloseHandle(process);
+            process.close();
         }
-        if (job != nullptr) {
-            CloseHandle(job);
-        }
-        if (wake != nullptr) {
-            CloseHandle(wake);
-        }
+        detail::closeWakeEvent(wake);
     }
 
     Impl(const Impl&) = delete;
@@ -501,7 +297,7 @@ struct HostedModule::Impl {
         remote->pendingGeneration = generation;
         outstanding.emplace(id, Steady::now());
         const std::uint64_t asked = generation;
-        SetEvent(channel->toHostEvent());
+        detail::signalWakeEvent(channel->toHostEvent());
         const Steady::time_point deadline = Steady::now() + budget;
         static_cast<void>(changed.wait_until(lock, deadline, [&] {
             return stepAnswers.contains(id) || state != State::Ready || !channel || remote->closing ||
@@ -544,31 +340,41 @@ struct HostedModule::Impl {
         if (state != State::Ready || !channel) {
             return "the extension is not running";
         }
-        if (process == nullptr) {
+        if (!process.valid()) {
             return "the extension has no process";
         }
         if (remote.section == nullptr) {
             return "the shared picture of the frame tap is gone";
         }
-        HANDLE copy = nullptr;
-        if (DuplicateHandle(GetCurrentProcess(), remote.section->mapping(), process, &copy, 0, FALSE,
-                            DUPLICATE_SAME_ACCESS) == FALSE) {
+        remote.section->clear();
+        detail::WireWriter checkPayload;
+        checkPayload.u32(remote.index);
+        checkPayload.text(remote.info.device);
+        checkPayload.u32(remote.info.width);
+        checkPayload.u32(remote.info.height);
+        checkPayload.u32(remote.info.rotation);
+        checkPayload.u64(0);
+        checkPayload.u64(remote.section->bytes());
+        if (!channel->toHost().hasRoomFor(checkPayload.bytes())) {
+            return "the message ring to the extension is full";
+        }
+        std::uint64_t token = 0;
+        if (!channel->sendHandle(process.peerHandle(), remote.section->mapping(), false, token)) {
             return "the frame tap's shared picture cannot be handed to the extension";
         }
-        remote.section->clear();
         detail::WireWriter payload;
         payload.u32(remote.index);
         payload.text(remote.info.device);
         payload.u32(remote.info.width);
         payload.u32(remote.info.height);
         payload.u32(remote.info.rotation);
-        payload.u64(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(copy)));
+        payload.u64(token);
         payload.u64(remote.section->bytes());
         if (!channel->toHost().write(detail::Kind::TapOpen, id, payload.bytes())) {
-            DuplicateHandle(process, copy, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+            channel->discardSentHandle(process.peerHandle(), token);
             return "the message ring to the extension is full";
         }
-        SetEvent(channel->toHostEvent());
+        detail::signalWakeEvent(channel->toHostEvent());
         remote.generation = generation;
         remote.opened = true;
         return {};
@@ -579,26 +385,32 @@ struct HostedModule::Impl {
     void run(const std::stop_token& stop)
     {
         while (!stop.stop_requested()) {
-            HANDLE toApp = nullptr;
-            HANDLE running = nullptr;
+            detail::IpcHandle toApp = detail::kInvalidHandle;
+            detail::IpcHandle running = detail::kInvalidHandle;
             {
                 const std::scoped_lock lock(mutex);
-                if (channel && process != nullptr) {
+                if (channel && process.valid()) {
                     toApp = channel->toAppEvent();
-                    running = process;
+                    running = process.waitHandle();
                 }
             }
-            const std::array<HANDLE, 3> waits{wake, toApp, running};
-            const DWORD count = toApp != nullptr ? 3 : 1;
-            const DWORD waited = WaitForMultipleObjects(count, waits.data(), FALSE, count == 3 ? kPollMs : INFINITE);
+            const bool active = detail::validHandle(toApp);
+            const std::array<detail::WaitTarget, 3> waits{
+                detail::WaitTarget{wake, true},
+                detail::WaitTarget{toApp, true},
+                detail::WaitTarget{running, false},
+            };
+            const std::span<const detail::WaitTarget> activeWaits(waits.data(), active ? 3 : 1);
+            const detail::WaitOutcome waited =
+                detail::waitAny(activeWaits, active ? std::optional<std::chrono::milliseconds>(kPollMs) : std::nullopt);
             if (stop.stop_requested()) {
                 return;
             }
-            if (count != 3) {
+            if (!active) {
                 continue;
             }
             drain(stop);
-            if (waited == WAIT_OBJECT_0 + 2) {
+            if (waited == detail::WaitOutcome::Third) {
                 exited();
                 continue;
             }
@@ -620,9 +432,9 @@ struct HostedModule::Impl {
                     return;
                 }
                 read = channel->toApp().read(message);
-                if (read == detail::ReadResult::Broken && process != nullptr) {
+                if (read == detail::ReadResult::Broken && process.valid()) {
                     stopReason = StopReason::ChannelBroken;
-                    TerminateProcess(process, kStoppedExit);
+                    process.terminate();
                 }
             }
             if (read != detail::ReadResult::Read) {
@@ -680,9 +492,9 @@ struct HostedModule::Impl {
                 if (!readable || (everReady && described != info)) {
                     giveUpAfterExit = true;
                     problem = "the DLL offered other touch methods or nodes after it started again";
-                    if (process != nullptr) {
+                    if (process.valid()) {
                         stopReason = StopReason::CapabilityChanged;
-                        TerminateProcess(process, kStoppedExit);
+                        process.terminate();
                     }
                 } else {
                     restarted = everReady;
@@ -972,7 +784,7 @@ struct HostedModule::Impl {
             taken.u32(static_cast<std::uint32_t>(message.payload.size()));
             const std::scoped_lock lock(mutex);
             if (channel && channel->toHost().write(detail::Kind::StreamTaken, message.id, taken.bytes())) {
-                SetEvent(channel->toHostEvent());
+                detail::signalWakeEvent(channel->toHostEvent());
             }
             return;
         }
@@ -1185,7 +997,7 @@ struct HostedModule::Impl {
         out.u32(reply.value ? 1U : 0U);
         out.text(reply.value ? std::string_view(*reply.value) : std::string_view());
         if (channel->toHost().write(detail::Kind::StoreAnswer, id, out.bytes())) {
-            SetEvent(channel->toHostEvent());
+            detail::signalWakeEvent(channel->toHostEvent());
         }
     }
 
@@ -1200,7 +1012,7 @@ struct HostedModule::Impl {
         out.u32(static_cast<std::uint32_t>(fits ? result.status : ServiceStatus::Failed));
         out.text(fits ? std::string_view(result.text) : std::string_view("the answer of the device is too large"));
         if (channel->toHost().write(detail::Kind::DeviceAnswer, id, out.bytes())) {
-            SetEvent(channel->toHostEvent());
+            detail::signalWakeEvent(channel->toHostEvent());
         }
     }
 
@@ -1215,7 +1027,7 @@ struct HostedModule::Impl {
         out.u32(static_cast<std::uint32_t>(fits ? result.status : ServiceStatus::Failed));
         out.text(fits ? std::string_view(result.text) : std::string_view("GS-API-148 the answer is larger than 252 KiB"));
         if (channel->toHost().write(detail::Kind::ServiceAnswer, id, out.bytes())) {
-            SetEvent(channel->toHostEvent());
+            detail::signalWakeEvent(channel->toHostEvent());
         }
     }
 
@@ -1250,27 +1062,28 @@ struct HostedModule::Impl {
             return;
         }
         std::shared_ptr<detail::StreamBox> box;
-        HANDLE local = nullptr;
+        detail::IpcHandle local = detail::kInvalidHandle;
         {
             const std::scoped_lock lock(mutex);
+            if (!channel || !process.valid()) {
+                return;
+            }
+            local = channel->receiveHandle(process.peerHandle(), remote);
             const auto found = sources.find(id);
-            if (found == sources.end() || process == nullptr) {
+            if (found == sources.end()) {
+                detail::closeHandle(local);
                 return;
             }
             box = found->second;
-            if (DuplicateHandle(process, reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(remote)),
-                                GetCurrentProcess(), &local, 0, FALSE, DUPLICATE_SAME_ACCESS) == FALSE) {
-                local = nullptr;
-            }
         }
         const auto bytes = static_cast<std::size_t>(capacity);
         bool adopted = false;
-        if (local != nullptr && kind == static_cast<std::uint32_t>(MediaKind::Video)) {
+        if (detail::validHandle(local) && kind == static_cast<std::uint32_t>(MediaKind::Video)) {
             if (std::shared_ptr<detail::FrameRing> ring = detail::FrameRing::adopt(local, bytes)) {
                 box->adoptFrames(std::move(ring));
                 adopted = true;
             }
-        } else if (local != nullptr) {
+        } else if (detail::validHandle(local)) {
             if (std::shared_ptr<detail::SoundRing> ring = detail::SoundRing::adopt(local, bytes)) {
                 box->adoptSounds(std::move(ring));
                 adopted = true;
@@ -1311,7 +1124,7 @@ struct HostedModule::Impl {
                 detail::WireWriter out;
                 out.u32(static_cast<std::uint32_t>(result));
                 if (channel->toHost().write(detail::Kind::ClaimAnswer, id, out.bytes())) {
-                    SetEvent(channel->toHostEvent());
+                    detail::signalWakeEvent(channel->toHostEvent());
                 }
             }
         }
@@ -1345,19 +1158,12 @@ struct HostedModule::Impl {
         std::string why;
         std::set<std::string> dropped;
         std::vector<std::function<void(std::vector<Shape>)>> cleared;
-        DWORD code = 0;
+        std::uint32_t code = 0;
         {
             const std::scoped_lock lock(mutex);
-            if (process != nullptr) {
-                if (GetExitCodeProcess(process, &code) == FALSE) {
-                    code = 0;
-                }
-                CloseHandle(process);
-                process = nullptr;
-            }
-            if (job != nullptr) {
-                CloseHandle(job);
-                job = nullptr;
+            if (process.valid()) {
+                code = process.exitCode();
+                process.close();
             }
             channel.reset();
             dropped.swap(held);
@@ -1391,13 +1197,13 @@ struct HostedModule::Impl {
             if (!everReady) {
                 state = State::Stopped;
                 if (problem.empty()) {
-                    problem = "gs-exthost.exe stopped before the DLL was ready";
+                    problem = "gs-exthost stopped before the extension was ready";
                 }
                 failedLate = started;
                 why = problem;
-            } else if (std::ranges::find(kSessionEndExits, code) != kSessionEndExits.end()) {
+            } else if (detail::HostProcess::isSessionEndExit(code)) {
                 state = State::Stopped;
-                problem = std::format("Windows ended the extension's process (exit {:#010x})", code);
+                problem = std::format("the system ended the extension's process (exit {:#010x})", code);
                 sessionEnded = true;
             } else {
                 ++crashCount;
@@ -1460,11 +1266,8 @@ struct HostedModule::Impl {
             if (closing) {
                 if (instance) {
                     stopReason = StopReason::Closing;
-                    TerminateProcess(instance->process, kStoppedExit);
-                    CloseHandle(instance->process);
-                    if (instance->job != nullptr) {
-                        CloseHandle(instance->job);
-                    }
+                    instance->process.terminate();
+                    instance->process.close();
                 }
                 return;
             }
@@ -1474,8 +1277,7 @@ struct HostedModule::Impl {
                 failed = true;
             } else {
                 channel = std::move(instance->channel);
-                process = instance->process;
-                job = instance->job;
+                process = std::move(instance->process);
                 launchedAt = Steady::now();
                 lastReply = launchedAt;
                 ++launches;
@@ -1502,9 +1304,9 @@ struct HostedModule::Impl {
                 stuck = std::ranges::any_of(outstanding,
                                             [&](const auto& entry) { return now - entry.second > options.hangLimit; });
             }
-            if (stuck && process != nullptr) {
+            if (stuck && process.valid()) {
                 stopReason = StopReason::Hang;
-                TerminateProcess(process, kStoppedExit);
+                process.terminate();
             }
         }
         if (stuck && options.log) {
@@ -1528,7 +1330,7 @@ struct HostedModule::Impl {
             return {CallStatus::Unavailable, {}, "the extension's process is too busy to take the request"};
         }
         answers.emplace(id, std::nullopt);
-        SetEvent(channel->toHostEvent());
+        detail::signalWakeEvent(channel->toHostEvent());
         const bool answered = changed.wait_for(lock, budget, [this, id] { return answers.at(id).has_value(); });
         CallResult result = answered ? std::move(*answers.at(id))
                                      : CallResult{CallStatus::TooSlow, {},
@@ -1550,8 +1352,7 @@ struct HostedModule::Impl {
     bool started = false;
     std::string problem;
     std::optional<detail::Channel> channel;
-    HANDLE process = nullptr;
-    HANDLE job = nullptr;
+    detail::HostProcess process;
     std::optional<detail::ModuleStore> store;
     Pace linePace{kPaceWindow, kMostContainedLines,
                   std::format("logged more than {} lines in a second", kMostContainedLines)};
@@ -1569,7 +1370,7 @@ struct HostedModule::Impl {
                                 kMostContainedSourceChanges)};
     Pace inputPace{kPaceWindow, kMostContainedInputs,
                    std::format("sent more than {} input events in a second", kMostContainedInputs)};
-    HANDLE wake = nullptr;
+    detail::IpcHandle wake = detail::kInvalidHandle;
     Steady::time_point launchedAt = Steady::now();
     Steady::time_point lastReply = Steady::now();
     ModuleInfo info;
@@ -1632,8 +1433,7 @@ std::unique_ptr<HostedModule> HostedModule::start(HostedOptions options, std::st
         return nullptr;
     }
     impl->channel = std::move(instance->channel);
-    impl->process = instance->process;
-    impl->job = instance->job;
+    impl->process = std::move(instance->process);
     impl->launchedAt = Steady::now();
     Impl* raw = impl.get();
     impl->reader = std::jthread([raw](const std::stop_token& stop) { raw->run(stop); });
@@ -1691,7 +1491,7 @@ CallResult HostedModule::call(std::size_t node, std::span<const Value> arguments
         return {CallStatus::Unavailable, {}, "the extension's process is too busy to take the call"};
     }
     d.answers.emplace(id, std::nullopt);
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     const bool answered = d.changed.wait_for(lock, d.options.budget, [&d, id] { return d.answers.at(id).has_value(); });
     CallResult result =
         answered ? std::move(*d.answers.at(id))
@@ -1730,7 +1530,7 @@ std::uint64_t HostedModule::openTouch(std::size_t method, std::string_view devic
         return 0;
     }
     d.sessions.insert(id);
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return id;
 }
 
@@ -1749,7 +1549,7 @@ bool HostedModule::touch(std::uint64_t session, const TouchFrame& frame)
         !d.channel->toHost().write(detail::Kind::TouchFrame, session, payload.bytes())) {
         return false;
     }
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -1766,7 +1566,7 @@ bool HostedModule::key(std::uint64_t session, const KeyEvent& key)
         !d.channel->toHost().write(detail::Kind::TouchKey, session, payload.bytes())) {
         return false;
     }
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -1783,7 +1583,7 @@ bool HostedModule::text(std::uint64_t session, std::string_view utf8)
         !d.channel->toHost().write(detail::Kind::TouchText, session, payload.bytes())) {
         return false;
     }
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -1800,7 +1600,7 @@ bool HostedModule::mouse(std::uint64_t session, const MouseEvent& mouse)
         !d.channel->toHost().write(detail::Kind::TouchMouse, session, payload.bytes())) {
         return false;
     }
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -1821,7 +1621,7 @@ bool HostedModule::gamepad(std::uint64_t session, const PadEvent& pad)
         !d.channel->toHost().write(detail::Kind::TouchPad, session, payload.bytes())) {
         return false;
     }
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -1830,7 +1630,7 @@ void HostedModule::closeTouch(std::uint64_t session)
     Impl& d = *m_impl;
     const std::scoped_lock lock(d.mutex);
     if (d.sessions.erase(session) > 0 && d.channel && d.channel->toHost().write(detail::Kind::TouchClose, session, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -1860,7 +1660,7 @@ std::uint64_t HostedModule::openInstance(InstanceKind kind, std::size_t index, s
     remote->seed = seed;
     d.instances.emplace(id, remote);
     if (d.openRemote(id, *remote)) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
     return id;
 }
@@ -1891,7 +1691,7 @@ void HostedModule::resetInstance(std::uint64_t instance)
         remote->pending = 0;
     }
     if (d.channel->toHost().write(detail::Kind::InstanceReset, instance, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -1913,7 +1713,7 @@ void HostedModule::closeInstance(std::uint64_t instance)
     d.instances.erase(found);
     d.changed.notify_all();
     if (live && d.channel->toHost().write(detail::Kind::InstanceClose, instance, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -1941,7 +1741,7 @@ std::uint64_t HostedModule::startJob(std::size_t job, std::string_view args, Job
         return 0;
     }
     d.jobs.emplace(id, std::move(events));
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return id;
 }
 
@@ -1950,7 +1750,7 @@ void HostedModule::cancelJob(std::uint64_t job)
     Impl& d = *m_impl;
     const std::scoped_lock lock(d.mutex);
     if (d.jobs.contains(job) && d.channel && d.channel->toHost().write(detail::Kind::JobCancel, job, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -1965,7 +1765,7 @@ void HostedModule::setSettings(std::string_view json)
     const std::scoped_lock lock(d.mutex);
     d.options.settings = std::string(json);
     if (d.channel && d.channel->toHost().write(detail::Kind::Settings, 0, payload.bytes())) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -2091,7 +1891,7 @@ bool HostedModule::offerFrame(std::uint64_t tap, const TapFrame& frame)
     }
     const std::scoped_lock lock(d.mutex);
     if (d.channel && d.taps.contains(tap) && d.channel->toHost().write(detail::Kind::TapFrame, tap, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
         return true;
     }
     return false;
@@ -2108,7 +1908,7 @@ void HostedModule::closeTap(std::uint64_t tap)
     const bool live = found->second.opened && found->second.generation == d.generation &&
                       d.state == Impl::State::Ready && d.channel;
     if (live && d.channel->toHost().write(detail::Kind::TapClose, tap, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
     d.taps.erase(found);
 }
@@ -2156,7 +1956,7 @@ void HostedModule::appEvent(std::string_view topic, std::string_view json)
         return;
     }
     if (d.channel->toHost().write(detail::Kind::AppEvent, 0, payload.bytes())) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 
@@ -2191,7 +1991,7 @@ bool HostedModule::openStream(std::size_t transport, std::uint64_t stream, const
         return false;
     }
     d.streams.emplace(stream, Impl::Stream{.events = std::make_shared<const StreamEvents>(std::move(events))});
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return true;
 }
 
@@ -2217,7 +2017,7 @@ StreamSent HostedModule::sendStream(std::uint64_t stream, std::string_view bytes
         return StreamSent::Failed;
     }
     found->second.unsent += bytes.size();
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return StreamSent::Taken;
 }
 
@@ -2226,24 +2026,8 @@ void HostedModule::closeStream(std::uint64_t stream)
     Impl& d = *m_impl;
     const std::scoped_lock lock(d.mutex);
     if (d.streams.erase(stream) > 0 && d.channel && d.channel->toHost().write(detail::Kind::StreamClose, stream, {})) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
-}
-
-namespace {
-
-std::uint64_t valueOf(HANDLE handle) noexcept
-{
-    return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
-}
-
-void closeRemote(HANDLE process, HANDLE handle) noexcept
-{
-    if (process != nullptr && handle != nullptr) {
-        DuplicateHandle(process, handle, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
-    }
-}
-
 }
 
 CallResult HostedModule::listSources(MediaKind kind, std::size_t source)
@@ -2268,14 +2052,22 @@ std::shared_ptr<MediaStream> HostedModule::openSource(MediaKind kind, std::size_
         return nullptr;
     }
     const std::scoped_lock lock(d.mutex);
-    if (d.state != Impl::State::Ready || !d.channel || d.process == nullptr || d.sources.size() >= kMostStreams) {
+    if (d.state != Impl::State::Ready || !d.channel || !d.process.valid() || d.sources.size() >= kMostStreams) {
         return nullptr;
     }
     const std::uint64_t stream = ++d.nextId;
-    auto box = std::make_shared<detail::StreamBox>(stream, nullptr, detail::StreamBox::Hooks{});
-    HANDLE remote = nullptr;
-    if (box->wakeHandle() == nullptr || DuplicateHandle(GetCurrentProcess(), box->wakeHandle(), d.process, &remote, 0,
-                                                        FALSE, DUPLICATE_SAME_ACCESS) == FALSE) {
+    auto box = std::make_shared<detail::StreamBox>(stream, detail::kInvalidHandle, detail::StreamBox::Hooks{});
+    detail::WireWriter checkPayload;
+    checkPayload.u32(static_cast<std::uint32_t>(kind));
+    checkPayload.u32(static_cast<std::uint32_t>(source));
+    checkPayload.text(id);
+    checkPayload.text(params.empty() ? std::string_view("{}") : params);
+    checkPayload.u64(0);
+    if (!detail::validHandle(box->wakeHandle()) || !d.channel->toHost().hasRoomFor(checkPayload.bytes())) {
+        return nullptr;
+    }
+    std::uint64_t remote = 0;
+    if (!d.channel->sendHandle(d.process.peerHandle(), box->wakeHandle(), false, remote)) {
         return nullptr;
     }
     detail::WireWriter payload;
@@ -2283,13 +2075,13 @@ std::shared_ptr<MediaStream> HostedModule::openSource(MediaKind kind, std::size_
     payload.u32(static_cast<std::uint32_t>(source));
     payload.text(id);
     payload.text(params.empty() ? std::string_view("{}") : params);
-    payload.u64(valueOf(remote));
+    payload.u64(remote);
     if (!d.channel->toHost().write(detail::Kind::SourceOpen, stream, payload.bytes())) {
-        closeRemote(d.process, remote);
+        d.channel->discardSentHandle(d.process.peerHandle(), remote);
         return nullptr;
     }
     d.sources.emplace(stream, box);
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return box;
 }
 
@@ -2306,7 +2098,7 @@ void HostedModule::closeSource(std::uint64_t stream)
         box = std::move(found->second);
         d.sources.erase(found);
         if (d.channel && d.channel->toHost().write(detail::Kind::SourceClose, stream, {})) {
-            SetEvent(d.channel->toHostEvent());
+            detail::signalWakeEvent(d.channel->toHostEvent());
         }
     }
     box->close();
@@ -2319,7 +2111,7 @@ std::shared_ptr<SinkPort> HostedModule::openSink(std::size_t sink, const SinkSta
         return nullptr;
     }
     const std::scoped_lock lock(d.mutex);
-    if (d.state != Impl::State::Ready || !d.channel || d.process == nullptr || d.sinks.size() >= kMostSinks) {
+    if (d.state != Impl::State::Ready || !d.channel || !d.process.valid() || d.sinks.size() >= kMostSinks) {
         return nullptr;
     }
     const std::uint64_t id = ++d.nextId;
@@ -2327,13 +2119,26 @@ std::shared_ptr<SinkPort> HostedModule::openSink(std::size_t sink, const SinkSta
     if (box == nullptr) {
         return nullptr;
     }
-    const std::array<HANDLE, 3> local{box->framesHandle(), box->soundsHandle(), box->wakeHandle()};
-    std::array<HANDLE, 3> remote{};
+    detail::WireWriter checkPayload;
+    checkPayload.u32(static_cast<std::uint32_t>(sink));
+    checkPayload.text(start.device);
+    checkPayload.text(start.name);
+    checkPayload.u32(start.width);
+    checkPayload.u32(start.height);
+    checkPayload.u32(start.fps);
+    checkPayload.u32(start.audio ? 1U : 0U);
+    checkPayload.u64(0);
+    checkPayload.u64(0);
+    checkPayload.u64(0);
+    if (!d.channel->toHost().hasRoomFor(checkPayload.bytes())) {
+        return nullptr;
+    }
+    const std::array<detail::IpcHandle, 3> local{box->framesHandle(), box->soundsHandle(), box->wakeHandle()};
+    std::array<std::uint64_t, 3> remote{};
     bool shared = true;
     for (std::size_t index = 0; index < local.size(); ++index) {
-        if (local[index] != nullptr && shared) {
-            shared = DuplicateHandle(GetCurrentProcess(), local[index], d.process, &remote[index], 0, FALSE,
-                                     DUPLICATE_SAME_ACCESS) != FALSE;
+        if (detail::validHandle(local[index]) && shared) {
+            shared = d.channel->sendHandle(d.process.peerHandle(), local[index], false, remote[index]);
         }
     }
     detail::WireWriter payload;
@@ -2344,17 +2149,17 @@ std::shared_ptr<SinkPort> HostedModule::openSink(std::size_t sink, const SinkSta
     payload.u32(start.height);
     payload.u32(start.fps);
     payload.u32(start.audio ? 1U : 0U);
-    payload.u64(valueOf(remote[0]));
-    payload.u64(valueOf(remote[1]));
-    payload.u64(valueOf(remote[2]));
+    payload.u64(remote[0]);
+    payload.u64(remote[1]);
+    payload.u64(remote[2]);
     if (!shared || !d.channel->toHost().write(detail::Kind::SinkOpen, id, payload.bytes())) {
-        for (const HANDLE handle : remote) {
-            closeRemote(d.process, handle);
+        for (const std::uint64_t token : remote) {
+            d.channel->discardSentHandle(d.process.peerHandle(), token);
         }
         return nullptr;
     }
     d.sinks.emplace(id, box);
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return box;
 }
 
@@ -2371,7 +2176,7 @@ void HostedModule::closeSink(std::uint64_t sink)
         box = std::move(found->second);
         d.sinks.erase(found);
         if (d.channel && d.channel->toHost().write(detail::Kind::SinkClose, sink, {})) {
-            SetEvent(d.channel->toHostEvent());
+            detail::signalWakeEvent(d.channel->toHostEvent());
         }
     }
     box->end("the sending stopped");
@@ -2398,7 +2203,7 @@ std::uint64_t HostedModule::startExport(std::size_t exporter, std::string_view i
         return 0;
     }
     d.jobs.emplace(id, std::move(events));
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     return id;
 }
 
@@ -2458,12 +2263,23 @@ CallResult HostedModule::recognize(std::size_t engine, VisionKind kind, const Vi
     if (sight.busy != id) {
         return CallResult{CallStatus::TooSlow, {}, "the engine is still working on an earlier picture"};
     }
-    if (d.state != Impl::State::Ready || !d.channel || d.process == nullptr || sight.section != section) {
+    if (d.state != Impl::State::Ready || !d.channel || !d.process.valid() || sight.section != section) {
         return failed(CallStatus::Unavailable, "the extension is starting again");
     }
-    HANDLE copy = nullptr;
+    detail::WireWriter checkPayload;
+    checkPayload.u32(static_cast<std::uint32_t>(engine));
+    checkPayload.u32(static_cast<std::uint32_t>(kind));
+    checkPayload.u32(image.width);
+    checkPayload.u32(image.height);
+    checkPayload.u64(0);
+    checkPayload.u64(section->bytes());
+    checkPayload.text(params.empty() ? std::string_view("{}") : params);
+    if (!d.channel->toHost().hasRoomFor(checkPayload.bytes())) {
+        return failed(CallStatus::Unavailable, "the extension's process is too busy to take the picture");
+    }
+    std::uint64_t copyToken = 0;
     if (sight.sentTo != d.launches &&
-        DuplicateHandle(GetCurrentProcess(), section->mapping(), d.process, &copy, FILE_MAP_READ, FALSE, 0) == FALSE) {
+        !d.channel->sendHandle(d.process.peerHandle(), section->mapping(), true, copyToken)) {
         return failed(CallStatus::Failed, "the picture could not be handed to the extension's process");
     }
     detail::WireWriter payload;
@@ -2471,21 +2287,21 @@ CallResult HostedModule::recognize(std::size_t engine, VisionKind kind, const Vi
     payload.u32(static_cast<std::uint32_t>(kind));
     payload.u32(image.width);
     payload.u32(image.height);
-    payload.u64(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(copy)));
+    payload.u64(copyToken);
     payload.u64(section->bytes());
     payload.text(params.empty() ? std::string_view("{}") : params);
     if (!d.channel->toHost().write(detail::Kind::VisionRun, id, payload.bytes())) {
-        if (copy != nullptr) {
-            DuplicateHandle(d.process, copy, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+        if (copyToken != 0) {
+            d.channel->discardSentHandle(d.process.peerHandle(), copyToken);
         }
         return failed(CallStatus::Unavailable, "the extension's process is too busy to take the picture");
     }
-    if (copy != nullptr) {
+    if (copyToken != 0) {
         sight.sentTo = d.launches;
     }
     sight.sent = true;
     d.answers.emplace(id, std::nullopt);
-    SetEvent(d.channel->toHostEvent());
+    detail::signalWakeEvent(d.channel->toHostEvent());
     const std::chrono::milliseconds limit = d.options.visionLimit;
     const bool answered = d.changed.wait_for(lock, limit, [&d, id] { return d.answers.at(id).has_value(); });
     CallResult result = answered ? std::move(*d.answers.at(id))
@@ -2508,7 +2324,7 @@ void HostedModule::deviceEvent(std::uint64_t device, std::string_view json)
         return;
     }
     if (d.channel->toHost().write(detail::Kind::DeviceEvent, device, payload.bytes())) {
-        SetEvent(d.channel->toHostEvent());
+        detail::signalWakeEvent(d.channel->toHostEvent());
     }
 }
 

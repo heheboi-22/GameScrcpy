@@ -1,14 +1,15 @@
 #pragma once
 
-#include <windows.h>
+#include "OsIpc.h"
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gs::exthost::detail {
 
@@ -139,26 +140,45 @@ public:
     Channel& operator=(const Channel&) = delete;
 
     [[nodiscard]] static std::optional<Channel> create();
-    [[nodiscard]] static std::optional<Channel> open(std::wstring_view handles);
+    [[nodiscard]] static std::optional<Channel> open(std::string_view handles);
 
-    [[nodiscard]] std::array<HANDLE, 3> handles() const noexcept { return {m_mapping, m_toHostEvent, m_toAppEvent}; }
+    [[nodiscard]] std::vector<IpcHandle> childHandles() const;
+    void closeChildEndpoints() noexcept { m_bridge.closeChildEndpoint(); }
+
     [[nodiscard]] Ring& toHost() noexcept { return m_toHost; }
     [[nodiscard]] Ring& toApp() noexcept { return m_toApp; }
-    [[nodiscard]] HANDLE toHostEvent() const noexcept { return m_toHostEvent; }
-    [[nodiscard]] HANDLE toAppEvent() const noexcept { return m_toAppEvent; }
+    [[nodiscard]] IpcHandle toHostEvent() const noexcept { return m_toHostEvent; }
+    [[nodiscard]] IpcHandle toAppEvent() const noexcept { return m_toAppEvent; }
+
+    [[nodiscard]] bool sendHandle(IpcHandle peerProcess, IpcHandle localHandle, bool readOnly,
+                                  std::uint64_t& outToken) noexcept
+    {
+        return m_bridge.sendHandle(peerProcess, localHandle, readOnly, outToken);
+    }
+
+    [[nodiscard]] IpcHandle receiveHandle(IpcHandle peerProcess, std::uint64_t token) noexcept
+    {
+        return m_bridge.receiveHandle(peerProcess, token);
+    }
+
+    void discardSentHandle(IpcHandle peerProcess, std::uint64_t token) noexcept
+    {
+        m_bridge.discardSentHandle(peerProcess, token);
+    }
 
 private:
     void close() noexcept;
     [[nodiscard]] bool map(bool fresh);
 
-    HANDLE m_mapping = nullptr;
-    HANDLE m_toHostEvent = nullptr;
-    HANDLE m_toAppEvent = nullptr;
+    IpcHandle m_mapping = kInvalidHandle;
+    IpcHandle m_toHostEvent = kInvalidHandle;
+    IpcHandle m_toAppEvent = kInvalidHandle;
+    HandleBridge m_bridge;
     void* m_view = nullptr;
     Ring m_toHost;
     Ring m_toApp;
 };
 
-[[nodiscard]] std::wstring handleText(const std::array<HANDLE, 3>& handles);
+[[nodiscard]] std::string formatHandles(std::span<const IpcHandle> handles);
 
 }

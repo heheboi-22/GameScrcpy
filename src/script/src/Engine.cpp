@@ -202,6 +202,18 @@ bool admit(MemoryAccount& account, std::size_t size) noexcept
     return true;
 }
 
+std::size_t usableBlockSize(const void* block) noexcept
+{
+    if (block == nullptr) {
+        return 0;
+    }
+#if defined(_WIN32)
+    return _msize(const_cast<void*>(block));
+#else
+    return malloc_usable_size(const_cast<void*>(block));
+#endif
+}
+
 void* accountMalloc(void* opaque, std::size_t size) noexcept
 {
     MemoryAccount& account = accountOf(opaque);
@@ -210,7 +222,7 @@ void* accountMalloc(void* opaque, std::size_t size) noexcept
     }
     void* block = std::malloc(size);
     if (block != nullptr) {
-        account.used += _msize(block);
+        account.used += usableBlockSize(block);
     }
     return block;
 }
@@ -226,7 +238,7 @@ void* accountCalloc(void* opaque, std::size_t count, std::size_t size) noexcept
     }
     void* block = std::calloc(count, size);
     if (block != nullptr) {
-        account.used += _msize(block);
+        account.used += usableBlockSize(block);
     }
     return block;
 }
@@ -237,7 +249,7 @@ void accountFree(void* opaque, void* block) noexcept
         return;
     }
     MemoryAccount& account = accountOf(opaque);
-    account.used -= std::min(account.used, _msize(block));
+    account.used -= std::min(account.used, usableBlockSize(block));
     std::free(block);
 }
 
@@ -251,7 +263,7 @@ void* accountRealloc(void* opaque, void* block, std::size_t size) noexcept
         return nullptr;
     }
     MemoryAccount& account = accountOf(opaque);
-    const std::size_t before = _msize(block);
+    const std::size_t before = usableBlockSize(block);
     if (size > before && !admit(account, size - before)) {
         return nullptr;
     }
@@ -259,13 +271,13 @@ void* accountRealloc(void* opaque, void* block, std::size_t size) noexcept
     if (moved == nullptr) {
         return nullptr;
     }
-    account.used = account.used - std::min(account.used, before) + _msize(moved);
+    account.used = account.used - std::min(account.used, before) + usableBlockSize(moved);
     return moved;
 }
 
 std::size_t accountUsableSize(const void* block) noexcept
 {
-    return block == nullptr ? 0 : _msize(const_cast<void*>(block));
+    return usableBlockSize(block);
 }
 
 const JSMallocFunctions kAccountedAllocator = {

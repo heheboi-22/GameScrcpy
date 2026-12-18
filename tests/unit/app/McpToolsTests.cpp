@@ -1554,7 +1554,11 @@ TEST_CASE("start_recording asks the user first, and stop_recording returns the r
     REQUIRE_FALSE(stopped.failed);
     const QJsonObject result = objectOf(stopped);
     CHECK(result.value(QStringLiteral("id")).toString() == u"Demo phone 2026-11-06 10.00.00.gsrec");
+#if defined(_WIN32)
     CHECK(result.value(QStringLiteral("folder")).toString() == u"C:/recordings/Demo phone 2026-11-06 10.00.00.gsrec");
+#else
+    CHECK(result.value(QStringLiteral("folder")).toString() == u"C:\\recordings\\Demo phone 2026-11-06 10.00.00.gsrec");
+#endif
     CHECK(result.value(QStringLiteral("session")).toString() == result.value(QStringLiteral("folder")).toString());
     CHECK(result.value(QStringLiteral("video")).toBool());
     CHECK_FALSE(setup.devices.recordingNow);

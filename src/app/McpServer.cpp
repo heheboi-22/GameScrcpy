@@ -26,7 +26,7 @@
 #include <QLocalSocket>
 #include <QSaveFile>
 
-#include <windows.h>
+#include "McpServerPlatform.h"
 
 #include <algorithm>
 #include <array>
@@ -89,28 +89,12 @@ QString cleanName(const QString& given)
 
 bool fromAnotherComputer(const QLocalSocket& socket)
 {
-    const auto handle = reinterpret_cast<HANDLE>(socket.socketDescriptor());
-    std::array<wchar_t, 256> client{};
-    if (handle == nullptr || handle == INVALID_HANDLE_VALUE ||
-        GetNamedPipeClientComputerNameW(handle, client.data(), static_cast<ULONG>(client.size() * sizeof(wchar_t))) ==
-            FALSE) {
-        return false;
-    }
-    std::array<wchar_t, 256> own{};
-    auto length = static_cast<DWORD>(own.size());
-    if (GetComputerNameExW(ComputerNameNetBIOS, own.data(), &length) == FALSE) {
-        return true;
-    }
-    return CompareStringOrdinal(client.data(), -1, own.data(), -1, TRUE) != CSTR_EQUAL;
+    return isMcpClientFromAnotherComputer(socket);
 }
 
 bool pipeTaken(const QString& pipe)
 {
-    const std::wstring path = L"\\\\.\\pipe\\" + pipe.toStdWString();
-    if (WaitNamedPipeW(path.c_str(), 1) != FALSE) {
-        return true;
-    }
-    return GetLastError() == ERROR_SEM_TIMEOUT;
+    return isMcpPipeTaken(pipe);
 }
 
 QString textOf(const QByteArray& bytes)
@@ -609,7 +593,7 @@ QString McpServer::configuration() const
 {
     QJsonObject server{
         {QStringLiteral("command"),
-         QDir::toNativeSeparators(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("gs.exe")))},
+         QDir::toNativeSeparators(QDir(QCoreApplication::applicationDirPath()).filePath(mcpCliExecutableName()))},
         {QStringLiteral("args"), QJsonArray{QStringLiteral("mcp")}}};
     if (m_pipe != kDefaultPipe) {
         server.insert(QStringLiteral("env"), QJsonObject{{QStringLiteral("GS_MCP_PIPE"), m_pipe}});

@@ -15,7 +15,12 @@
 #include <string_view>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#include <filesystem>
+#endif
 
 using namespace gs;
 using namespace gs::session;
@@ -82,6 +87,7 @@ class EnvironmentVariable
 public:
     EnvironmentVariable(const wchar_t* name, const wchar_t* value) : m_name(name)
     {
+#ifdef _WIN32
         std::wstring current(32, L'\0');
         const DWORD size =
             ::GetEnvironmentVariableW(m_name.c_str(), current.data(), static_cast<DWORD>(current.size()));
@@ -90,14 +96,47 @@ public:
             m_value.assign(current.data(), size);
         }
         ::SetEnvironmentVariableW(m_name.c_str(), value);
+#else
+        m_utf8Name = toUtf8(m_name);
+        if (const char* current = std::getenv(m_utf8Name.c_str()); current != nullptr) {
+            m_had = true;
+            m_utf8Value = current;
+        }
+        if (value != nullptr && value[0] != L'\0') {
+            const std::string utf8Value = toUtf8(value);
+            ::setenv(m_utf8Name.c_str(), utf8Value.c_str(), 1);
+        } else {
+            ::unsetenv(m_utf8Name.c_str());
+        }
+#endif
     }
 
-    ~EnvironmentVariable() { ::SetEnvironmentVariableW(m_name.c_str(), m_had ? m_value.c_str() : nullptr); }
+    ~EnvironmentVariable()
+    {
+#ifdef _WIN32
+        ::SetEnvironmentVariableW(m_name.c_str(), m_had ? m_value.c_str() : nullptr);
+#else
+        if (m_had) {
+            ::setenv(m_utf8Name.c_str(), m_utf8Value.c_str(), 1);
+        } else {
+            ::unsetenv(m_utf8Name.c_str());
+        }
+#endif
+    }
 
     EnvironmentVariable(const EnvironmentVariable&) = delete;
     EnvironmentVariable& operator=(const EnvironmentVariable&) = delete;
 
 private:
+#ifndef _WIN32
+    static std::string toUtf8(std::wstring_view text)
+    {
+        const std::u8string u8 = std::filesystem::path(text).u8string();
+        return {reinterpret_cast<const char*>(u8.data()), u8.size()};
+    }
+    std::string m_utf8Name;
+    std::string m_utf8Value;
+#endif
     std::wstring m_name;
     std::wstring m_value;
     bool m_had = false;
@@ -175,16 +214,27 @@ TEST_CASE("R11: a client that connects and leaves without a word is not a protoc
     FakeAdbServer adb(device("emulator-5556          device product:p model:m device:d transport_id:4", "26"));
     const std::uint16_t port = adb.port();
     const auto abandon = [port] {
+#ifdef _WIN32
         const SOCKET peer = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (peer == INVALID_SOCKET) {
             return false;
         }
+#else
+        const int peer = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (peer < 0) {
+            return false;
+        }
+#endif
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         address.sin_port = htons(port);
         const bool connected = ::connect(peer, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+#ifdef _WIN32
         closesocket(peer);
+#else
+        ::close(peer);
+#endif
         return connected;
     };
     REQUIRE(abandon());

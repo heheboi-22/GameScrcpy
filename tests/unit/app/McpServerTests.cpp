@@ -500,7 +500,11 @@ TEST_CASE("the configuration for AI clients starts gs.exe mcp")
     const QJsonObject root = QJsonDocument::fromJson(setup.server.configuration().toUtf8()).object();
     const QJsonObject server =
         root.value(QStringLiteral("mcpServers")).toObject().value(QStringLiteral("gamescrcpy")).toObject();
+#if defined(_WIN32)
     CHECK(server.value(QStringLiteral("command")).toString().endsWith(QStringLiteral("\\gs.exe")));
+#else
+    CHECK(server.value(QStringLiteral("command")).toString().endsWith(QStringLiteral("/gs")));
+#endif
     CHECK(server.value(QStringLiteral("args")).toArray() == QJsonArray{QStringLiteral("mcp")});
     CHECK(server.value(QStringLiteral("env")).toObject().value(QStringLiteral("GS_MCP_PIPE")).toString() == setup.pipe);
 }

@@ -568,7 +568,7 @@ TEST_CASE("ADR-0112: net.socket speaks WebSocket to a server: masked frames, fra
     CHECK(closed.value(u"code").toInt() == 1000);
     CHECK(closed.value(u"reason").toString() == QStringLiteral("bye"));
     CHECK(closed.value(u"clean").toBool());
-    REQUIRE(server.frames.size() >= 4);
+    REQUIRE(pumpUntil([&server] { return server.frames.size() >= 4; }));
     CHECK(server.frames[3].first == 8);
     CHECK(server.frames[3].second == QByteArray("\x03\xe8"));
     CHECK(send(R"("binary":false,"text":"late")").code == "GS-API-159");

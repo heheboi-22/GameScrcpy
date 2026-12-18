@@ -68,7 +68,7 @@ QString notAvailable()
 class ExtensionProvider final : public QObject, public AiProvider
 {
 public:
-    using Share = std::function<bool(const std::filesystem::path& file, std::string& problem)>;
+    using Share = std::function<bool(std::filesystem::path& file, std::string& problem)>;
 
     ExtensionProvider(AiProviderInfo declared, AiConnection connection, NativeJobs& jobs,
                       std::filesystem::path requests, Share share)
@@ -111,6 +111,7 @@ public:
         const QJsonObject body = aiProviderRequestJson(asked);
         QJsonObject arguments{{u"request"_s, body}};
         std::filesystem::path spilled;
+        std::filesystem::path shared;
         const QByteArray direct = QJsonDocument(arguments).toJson(QJsonDocument::Compact);
         if (static_cast<std::size_t>(direct.size()) + kSpareArgumentBytes > exthost::kMostParamBytes) {
             spilled = m_requests / (QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString() + L".json");
@@ -124,7 +125,8 @@ public:
                 finishWith(failure(QString::fromStdString(failed.message())));
                 return;
             }
-            if (std::string refused; m_share && !m_share(spilled, refused)) {
+            shared = spilled;
+            if (std::string refused; m_share && !m_share(shared, refused)) {
                 static_cast<void>(platform::removeFile(spilled));
                 qWarning("ai extension %s: the request could not be shared with it (%s)",
                          qUtf8Printable(m_declared.id()), refused.c_str());
@@ -132,7 +134,7 @@ public:
                 return;
             }
             arguments = QJsonObject{
-                {u"request"_s, QJsonObject{{u"file"_s, QString::fromStdWString(spilled.wstring())}}}};
+                {u"request"_s, QJsonObject{{u"file"_s, QString::fromStdWString(shared.wstring())}}}};
         }
         const QByteArray started = QJsonDocument(QJsonObject{{u"extension"_s, m_declared.extension},
                                                              {u"job"_s, m_declared.chat},
@@ -145,9 +147,12 @@ public:
             std::string_view(started.constData(), static_cast<std::size_t>(started.size())),
             HostJobEvents{.progress = {},
                           .done =
-                              [self, live, spilled](bool worked, const QString& text) {
+                              [self, live, spilled, shared](bool worked, const QString& text) {
                                   if (!spilled.empty()) {
                                       static_cast<void>(platform::removeFile(spilled));
+                                  }
+                                  if (!shared.empty() && shared != spilled) {
+                                      static_cast<void>(platform::removeFile(shared));
                                   }
                                   if (self != nullptr && *live) {
                                       self->ended(worked, text);
@@ -164,6 +169,9 @@ public:
             m_live.reset();
             if (!spilled.empty()) {
                 static_cast<void>(platform::removeFile(spilled));
+            }
+            if (!shared.empty() && shared != spilled) {
+                static_cast<void>(platform::removeFile(shared));
             }
             AiReply refused = failure(QString::fromStdString(answer.problem));
             refused.code = QString::fromStdString(answer.code);
@@ -415,7 +423,7 @@ std::unique_ptr<AiProvider> AiProviders::provider(const QString& id, const AiCon
         return nullptr;
     }
     const QPointer<NativeExtensions> native = m_native;
-    auto share = [native, extension = utf8Of(found->extension)](const std::filesystem::path& file,
+    auto share = [native, extension = utf8Of(found->extension)](std::filesystem::path& file,
                                                                 std::string& problem) {
         return native == nullptr || native->shareFile(extension, file, problem);
     };

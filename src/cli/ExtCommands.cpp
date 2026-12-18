@@ -7,8 +7,8 @@
 #include <gs/ext/Manifest.h>
 #include <gs/ext/Package.h>
 #include <gs/ext/Version.h>
-
-#include <windows.h>
+#include <gs/platform/Console.h>
+#include <gs/platform/Process.h>
 
 #include <atomic>
 #include <cmath>
@@ -34,9 +34,6 @@ constexpr std::string_view kExtUsage =
     "       gs ext <id | folder | package.gsext> --help [--json]\n"
     "       gs ext keygen <secret key file> [--force] [--json]\n";
 
-std::atomic<MockInterrupt*> g_interrupt{nullptr};
-std::atomic<MockTestCleanup*> g_testCleanup{nullptr};
-
 struct Target {
     fs::path folder;
     bool official = false;
@@ -50,17 +47,7 @@ int usage()
 
 std::string narrow(std::wstring_view text)
 {
-    if (text.empty()) {
-        return {};
-    }
-    const int size = static_cast<int>(text.size());
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), size, nullptr, 0, nullptr, nullptr);
-    if (length <= 0) {
-        return {};
-    }
-    std::string made(static_cast<std::size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), size, made.data(), length, nullptr, nullptr);
-    return made;
+    return platform::wideToUtf8(text);
 }
 
 void printJson(const Json& value)
@@ -72,31 +59,6 @@ MockInterrupt& commandInterrupt()
 {
     static MockInterrupt interrupt;
     return interrupt;
-}
-
-BOOL WINAPI onBreak(DWORD signal)
-{
-    if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT) {
-        return FALSE;
-    }
-    MockInterrupt* interrupt = g_interrupt.load();
-    if (interrupt == nullptr) {
-        return FALSE;
-    }
-    interrupt->raise();
-    return TRUE;
-}
-
-BOOL WINAPI onTestBreak(DWORD signal)
-{
-    if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT && signal != CTRL_CLOSE_EVENT &&
-        signal != CTRL_LOGOFF_EVENT && signal != CTRL_SHUTDOWN_EVENT) {
-        return FALSE;
-    }
-    if (MockTestCleanup* cleanup = g_testCleanup.load()) {
-        cleanup->run();
-    }
-    return FALSE;
 }
 
 int testCommand(const std::vector<std::wstring_view>& args)
@@ -129,11 +91,10 @@ int testCommand(const std::vector<std::wstring_view>& args)
         std::cerr << "gs ext test: " << utf8(*input) << " does not exist\n";
         return kUsage;
     }
-    options.exthost = programFolder() / "gs-exthost.exe";
+    options.exthost = programFolder() / platform::executableName("gs-exthost");
     MockTestCleanup cleanup;
     options.cleanup = &cleanup;
-    g_testCleanup.store(&cleanup);
-    SetConsoleCtrlHandler(&onTestBreak, TRUE);
+    platform::ScopedInterruptHandler interruptHandler([&cleanup] { cleanup.run(); }, false);
     const MockExtension extension = openMockExtension(*input, options);
     if (extension.scratch != nullptr) {
         cleanup.watchFolder(extension.scratch->path());
@@ -159,8 +120,6 @@ int testCommand(const std::vector<std::wstring_view>& args)
         std::cout << mockReportText(extension, run);
     }
     cleanup.run();
-    SetConsoleCtrlHandler(&onTestBreak, FALSE);
-    g_testCleanup.store(nullptr);
     return mockExitCode(extension, run);
 }
 
@@ -348,7 +307,7 @@ int extensionCommand(const std::vector<std::wstring_view>& args)
         return kUsage;
     }
     options.official = target->official;
-    options.exthost = programFolder() / "gs-exthost.exe";
+    options.exthost = programFolder() / platform::executableName("gs-exthost");
     const MockExtension extension = openMockExtension(target->folder, options);
     if (!extension.usable()) {
         if (json) {
@@ -387,11 +346,11 @@ int extensionCommand(const std::vector<std::wstring_view>& args)
     }
     MockInterrupt& interrupt = commandInterrupt();
     hooks.interrupt = &interrupt;
-    g_interrupt.store(&interrupt);
-    SetConsoleCtrlHandler(&onBreak, TRUE);
-    const MockCommandResult result = runMockCommand(extension, *found, *jobArgs, options, hooks);
-    SetConsoleCtrlHandler(&onBreak, FALSE);
-    g_interrupt.store(nullptr);
+    MockCommandResult result;
+    {
+        platform::ScopedInterruptHandler interruptHandler([&interrupt] { interrupt.raise(); }, true);
+        result = runMockCommand(extension, *found, *jobArgs, options, hooks);
+    }
     printOutcome(manifest, *found, *jobArgs, result, json);
     return result.exitCode();
 }

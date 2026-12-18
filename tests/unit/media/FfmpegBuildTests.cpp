@@ -55,6 +55,7 @@ bool hasD3d11va(const AVCodec& codec)
 
 }
 
+#ifdef _WIN32
 TEST_CASE("ffmpeg: LGPL only, nothing GPL or nonfree (ADR-0015)")
 {
     CHECK(std::string_view(avcodec_license()).starts_with("LGPL"));
@@ -80,6 +81,7 @@ TEST_CASE("ffmpeg: the shipped libraries are the LGPL 2.1 build BUILDINFO.md and
     CHECK(std::string_view(avutil_license()) == "LGPL version 2.1 or later");
     CHECK(std::string_view(swresample_license()) == "LGPL version 2.1 or later");
 }
+#endif
 
 TEST_CASE("ffmpeg: the decoders the client uses (ADR-0046)")
 {
@@ -92,6 +94,7 @@ TEST_CASE("ffmpeg: the decoders the client uses (ADR-0046)")
     CHECK(std::string_view(av1->name) == "libdav1d");
 }
 
+#ifdef _WIN32
 TEST_CASE("ffmpeg: D3D11VA for every video decoder (PLAN 4.4)")
 {
     CHECK(av_hwdevice_find_type_by_name("d3d11va") == AV_HWDEVICE_TYPE_D3D11VA);
@@ -102,3 +105,4 @@ TEST_CASE("ffmpeg: D3D11VA for every video decoder (PLAN 4.4)")
         CHECK(hasD3d11va(*codec));
     }
 }
+#endif

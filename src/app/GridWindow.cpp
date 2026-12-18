@@ -22,7 +22,7 @@
 #include <QVariant>
 #include <QVariantMap>
 
-#include <windows.h>
+#include "NativeWindowEvents.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -430,12 +430,8 @@ bool GridWindow::event(QEvent* event)
 
 bool GridWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
 {
-    if (eventType == "windows_generic_MSG" && message != nullptr) {
-        const auto* msg = static_cast<const MSG*>(message);
-        if (msg->message == WM_ACTIVATEAPP || msg->message == WM_ACTIVATE || msg->message == WM_SETFOCUS ||
-            msg->message == WM_KILLFOCUS) {
-            restoreClip();
-        }
+    if (isGridActivationNativeEvent(eventType, message)) {
+        restoreClip();
     }
     return QQuickWindow::nativeEvent(eventType, message, result);
 }

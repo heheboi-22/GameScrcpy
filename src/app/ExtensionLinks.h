@@ -43,6 +43,7 @@ enum class SchemeRegistration : std::uint8_t { None, This, Other };
 [[nodiscard]] QString linkPipeName(const std::filesystem::path& dataDirectory);
 [[nodiscard]] QString schemeCommand(const QString& program);
 [[nodiscard]] SchemeRegistration schemeRegistration(const QString& classesKey, const QString& program);
+[[nodiscard]] SchemeRegistration sharedSchemeRegistration(const QString& classesKey, const QString& program);
 [[nodiscard]] bool registerScheme(const QString& classesKey, const QString& program);
 [[nodiscard]] bool unregisterScheme(const QString& classesKey, const QString& program);
 

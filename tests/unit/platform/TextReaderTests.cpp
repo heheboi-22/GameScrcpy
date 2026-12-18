@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -29,6 +31,7 @@ struct Picture {
 Picture drawn(std::wstring_view text, int width, int height, int left, int top, int size, const wchar_t* face,
               int padding = 0)
 {
+#ifdef _WIN32
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
@@ -66,6 +69,16 @@ Picture drawn(std::wstring_view text, int width, int height, int left, int top, 
     DeleteObject(bitmap);
     DeleteDC(dc);
     return picture;
+#else
+    static_cast<void>(text);
+    static_cast<void>(left);
+    static_cast<void>(top);
+    static_cast<void>(size);
+    static_cast<void>(face);
+    Picture picture{.grey = {}, .width = width, .height = height, .stride = width + padding};
+    picture.grey.assign(static_cast<std::size_t>(picture.stride) * static_cast<std::size_t>(height), 255);
+    return picture;
+#endif
 }
 
 std::optional<std::string> installed(std::string_view prefix)

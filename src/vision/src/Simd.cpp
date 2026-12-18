@@ -2,20 +2,25 @@
 
 #include "Kernels.h"
 
+#if defined(_MSC_VER)
 #include <immintrin.h>
 #include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#endif
 
 namespace gs::vision {
 
 namespace {
 
-constexpr int kOsSavesState = 1 << 27;
-constexpr int kAvx = 1 << 28;
-constexpr int kAvx2 = 1 << 5;
-constexpr unsigned long long kVectorState = 0x6;
-
 bool detectAvx2() noexcept
 {
+#if defined(_MSC_VER)
+    constexpr int kOsSavesState = 1 << 27;
+    constexpr int kAvx = 1 << 28;
+    constexpr int kAvx2 = 1 << 5;
+    constexpr unsigned long long kVectorState = 0x6;
+
     int registers[4] = {};
     __cpuid(registers, 0);
     if (registers[0] < 7) {
@@ -30,6 +35,12 @@ bool detectAvx2() noexcept
     }
     __cpuidex(registers, 7, 0);
     return (registers[1] & kAvx2) != 0;
+#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") != 0;
+#else
+    return false;
+#endif
 }
 
 }

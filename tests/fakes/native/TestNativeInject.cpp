@@ -1,6 +1,8 @@
 #include <gamescrcpy_ext.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace {
 
@@ -13,6 +15,7 @@ int32_t inject(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
     if (args[0].number >= 0.0) {
         return GS_EXT_OK;
     }
+#ifdef _WIN32
     const HANDLE process = OpenProcess(PROCESS_ALL_ACCESS, FALSE, static_cast<DWORD>(-args[0].number));
     void* memory = VirtualAllocEx(process, nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     SIZE_T written = 0;
@@ -20,6 +23,7 @@ int32_t inject(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
     const HANDLE thread = CreateRemoteThread(process, nullptr, 0, nullptr, memory, 0, nullptr);
     const HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, nullptr, nullptr, 0);
     result->value.flag = thread != nullptr && hook != nullptr ? 1 : 0;
+#endif
     return GS_EXT_OK;
 }
 

@@ -1,12 +1,21 @@
 #include <gamescrcpy_ext.h>
 
 #include "Channel.h"
+#include "OsIpc.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -133,21 +143,48 @@ int32_t failing(void*, const gs_ext_value*, uint32_t, gs_ext_result* result)
     return GS_EXT_FAILED;
 }
 
+void sleepMs(uint32_t ms)
+{
+    if (ms == 0) {
+        std::this_thread::yield();
+        return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+uint64_t currentThreadId()
+{
+#ifdef _WIN32
+    return static_cast<uint64_t>(GetCurrentThreadId());
+#else
+    return static_cast<uint64_t>(gettid());
+#endif
+}
+
 int32_t crash(void*, const gs_ext_value*, uint32_t, gs_ext_result*)
 {
+#ifdef _WIN32
     RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+#else
+    std::raise(SIGSEGV);
+    _exit(139);
+#endif
     return GS_EXT_OK;
 }
 
 int32_t exitWith(void*, const gs_ext_value* args, uint32_t, gs_ext_result*)
 {
+#ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(static_cast<uint32_t>(args[0].number)));
+#else
+    _exit(static_cast<int>(static_cast<uint32_t>(args[0].number)));
+#endif
     return GS_EXT_OK;
 }
 
 int32_t slow(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
 {
-    Sleep(static_cast<DWORD>(args[0].number));
+    sleepMs(static_cast<uint32_t>(args[0].number));
     return giveFlag(result, true);
 }
 
@@ -578,7 +615,7 @@ void onEvent(void*, const char* topic, size_t topicSize, const char* json, size_
     appendText(entry, topic, topicSize);
     entry += ',';
     entry.append(json, jsonSize);
-    entry += ',' + std::to_string(GetCurrentThreadId()) + ']';
+    entry += ',' + std::to_string(currentThreadId()) + ']';
     const std::scoped_lock lock(g_mutex);
     if (!g_heard.empty()) {
         g_heard += ',';
@@ -588,6 +625,8 @@ void onEvent(void*, const char* topic, size_t topicSize, const char* json, size_
 
 int32_t openFile(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
 {
+    result->value.type = GS_EXT_TYPE_NUMBER;
+#ifdef _WIN32
     const int length = MultiByteToWideChar(CP_UTF8, 0, args[0].text, static_cast<int>(args[0].size), nullptr, 0);
     std::wstring path(static_cast<size_t>(length > 0 ? length : 0), L'\0');
     if (length > 0) {
@@ -595,22 +634,36 @@ int32_t openFile(void*, const gs_ext_value* args, uint32_t, gs_ext_result* resul
     }
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    result->value.type = GS_EXT_TYPE_NUMBER;
     if (file == INVALID_HANDLE_VALUE) {
         result->value.number = static_cast<double>(GetLastError());
     } else {
         CloseHandle(file);
         result->value.number = 0;
     }
+#else
+    const std::string path(args[0].text, args[0].size);
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        result->value.number = static_cast<double>(errno);
+    } else {
+        ::close(fd);
+        result->value.number = 0;
+    }
+#endif
     return GS_EXT_OK;
 }
 
 int32_t environment(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
 {
     const std::string name(args[0].text, args[0].size);
+#ifdef _WIN32
     char value[1024] = {};
     const DWORD got = GetEnvironmentVariableA(name.c_str(), value, static_cast<DWORD>(sizeof(value)));
     return giveText(result, GS_EXT_TYPE_STRING, got > 0 && got < sizeof(value) ? std::string(value, got) : std::string());
+#else
+    const char* value = std::getenv(name.c_str());
+    return giveText(result, GS_EXT_TYPE_STRING, value != nullptr ? std::string(value) : std::string());
+#endif
 }
 
 int32_t logMany(void*, const gs_ext_value* args, uint32_t, gs_ext_result* result)
@@ -822,7 +875,7 @@ void onDeviceEvent(void*, const gs_ext_device_event* event)
     appendText(entry, reason, std::strlen(reason));
     entry += ",\"text\":";
     appendText(entry, event->text, event->text_size);
-    entry += ",\"thread\":" + std::to_string(GetCurrentThreadId()) + '}';
+    entry += ",\"thread\":" + std::to_string(currentThreadId()) + '}';
     const std::scoped_lock lock(g_mutex);
     if (!g_deviceEvents.empty()) {
         g_deviceEvents += ',';
@@ -1202,16 +1255,41 @@ std::once_flag g_forgeOnce;
 gs::exthost::detail::Channel* forgedChannel()
 {
     std::call_once(g_forgeOnce, [] {
-        const std::wstring command = GetCommandLineW();
+        std::string handles;
+#ifdef _WIN32
+        const std::wstring wide = GetCommandLineW();
         constexpr std::wstring_view kFlag = L"--channel ";
-        const std::size_t at = command.find(kFlag);
+        const std::size_t at = wide.find(kFlag);
         if (at == std::wstring::npos) {
             return;
         }
         const std::size_t begin = at + kFlag.size();
-        const std::size_t end = command.find(L' ', begin);
-        g_forgeChannel = gs::exthost::detail::Channel::open(
-            command.substr(begin, end == std::wstring::npos ? std::wstring::npos : end - begin));
+        const std::size_t end = wide.find(L' ', begin);
+        const std::wstring slice = wide.substr(begin, end == std::wstring::npos ? std::wstring::npos : end - begin);
+        const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, slice.data(), static_cast<int>(slice.size()), nullptr, 0,
+                                                nullptr, nullptr);
+        if (utf8Len > 0) {
+            handles.resize(static_cast<std::size_t>(utf8Len));
+            WideCharToMultiByte(CP_UTF8, 0, slice.data(), static_cast<int>(slice.size()), handles.data(), utf8Len,
+                                nullptr, nullptr);
+        }
+#else
+        std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+        std::string token;
+        bool nextIsChannel = false;
+        while (std::getline(cmdline, token, '\0')) {
+            if (nextIsChannel) {
+                handles = token;
+                break;
+            }
+            if (token == "--channel") {
+                nextIsChannel = true;
+            }
+        }
+#endif
+        if (!handles.empty()) {
+            g_forgeChannel = gs::exthost::detail::Channel::open(handles);
+        }
     });
     return g_forgeChannel ? &*g_forgeChannel : nullptr;
 }
@@ -1273,11 +1351,11 @@ int32_t forgeNode(void*, const gs_ext_value* args, uint32_t count, gs_ext_result
             return GS_EXT_BAD_ARGUMENT;
         }
         while (!channel->toApp().write(kind, id, payload)) {
-            Sleep(0);
+            sleepMs(0);
         }
         ++written;
     }
-    SetEvent(channel->toAppEvent());
+    gs::exthost::detail::signalWakeEvent(channel->toAppEvent());
     result->value.number = static_cast<double>(written);
     return GS_EXT_OK;
 }
@@ -1388,10 +1466,10 @@ void napIfAsked(Shift& shift)
 {
     if (!shift.slept && shift.sleepFirstMs > 0.0) {
         shift.slept = true;
-        Sleep(static_cast<DWORD>(shift.sleepFirstMs));
+        sleepMs(static_cast<uint32_t>(shift.sleepFirstMs));
     }
     if (shift.sleepMs > 0.0) {
-        Sleep(static_cast<DWORD>(shift.sleepMs));
+        sleepMs(static_cast<uint32_t>(shift.sleepMs));
     }
 }
 
@@ -1526,20 +1604,20 @@ int32_t countStart(void*, uint64_t job, const char* args, size_t size)
 {
     const std::string text(args, size);
     const int steps = static_cast<int>(numberIn(text, "steps", 1.0));
-    const auto pause = static_cast<DWORD>(numberIn(text, "pause", 0.0));
+    const auto pause = static_cast<uint32_t>(numberIn(text, "pause", 0.0));
     const bool fail = numberIn(text, "fail", 0.0) != 0.0;
     const bool output = numberIn(text, "output", 0.0) != 0.0;
     const bool deepOutput = numberIn(text, "output", 0.0) == 2.0;
     const auto deep = static_cast<size_t>(numberIn(text, "deep", 0.0));
     const bool big = numberIn(text, "big", 0.0) != 0.0;
-    const auto stubborn = static_cast<DWORD>(numberIn(text, "stubbornMs", 0.0));
+    const auto stubborn = static_cast<uint32_t>(numberIn(text, "stubbornMs", 0.0));
     auto stop = std::make_shared<std::atomic<bool>>(false);
     JobBook& book = jobBook();
     const std::scoped_lock lock(book.mutex);
     book.stops[job] = stop;
     book.threads.emplace_back([job, steps, pause, fail, output, deepOutput, deep, big, stubborn, stop] {
         if (stubborn > 0) {
-            Sleep(stubborn);
+            sleepMs(stubborn);
             sayJob(job, true, "{\"counted\":0}");
             return;
         }
@@ -1573,7 +1651,7 @@ int32_t countStart(void*, uint64_t job, const char* args, size_t size)
                     ++busy;
                 }
             }
-            Sleep(pause);
+            sleepMs(pause);
         }
         if (output) {
             constexpr char kBroken[] = "{\"step\":";
@@ -1629,7 +1707,7 @@ std::vector<std::string> phrasesIn(const std::string& args)
 void untilStopped(const std::shared_ptr<std::atomic<bool>>& stop)
 {
     while (!stop->load()) {
-        Sleep(5);
+        sleepMs(5);
     }
 }
 
@@ -1698,22 +1776,11 @@ std::string requestFileOf(const std::string& args)
         }
         path += args[index];
     }
-    const int wide = MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), nullptr, 0);
-    std::wstring name(static_cast<size_t>(wide), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), name.data(), wide);
-    const HANDLE file = CreateFileW(name.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
+    std::ifstream file(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+    if (!file) {
         return {};
     }
-    std::string contents;
-    char buffer[4096] = {};
-    DWORD got = 0;
-    while (ReadFile(file, buffer, static_cast<DWORD>(sizeof(buffer)), &got, nullptr) && got > 0) {
-        contents.append(buffer, got);
-    }
-    CloseHandle(file);
-    return contents;
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
 void outputPart(uint64_t job, const char* json)
@@ -1752,7 +1819,7 @@ int32_t aiChatStart(void*, uint64_t job, const char* args, size_t size)
             for (int index = 0; index < 300 && !stop->load(); ++index) {
                 while (!stop->load() &&
                        g_host->job_output(g_host->context, job, value.data(), value.size()) == GS_EXT_BUSY) {
-                    Sleep(1);
+                    sleepMs(1);
                 }
             }
             sayJob(job, true, "{\"text\":\"\",\"stop\":\"end\"}");
@@ -1800,7 +1867,7 @@ void sendPictures(uint64_t stream, const std::string& params, const std::atomic<
     const int frames = static_cast<int>(numberIn(params, "frames", 0.0));
     const auto width = static_cast<uint32_t>(numberIn(params, "width", 64.0));
     const auto height = static_cast<uint32_t>(numberIn(params, "height", 48.0));
-    const auto pause = static_cast<DWORD>(numberIn(params, "pause", 33.0));
+    const auto pause = static_cast<uint32_t>(numberIn(params, "pause", 33.0));
     const bool planar = params.find("\"nv12\"") != std::string::npos;
     std::vector<uint8_t> pixels(planar ? std::size_t{width} * height * 3 / 2 : std::size_t{width} * height * 4);
     for (int index = 0; (frames == 0 || index < frames) && !stop.load(); ++index) {
@@ -1840,7 +1907,7 @@ void sendPictures(uint64_t stream, const std::string& params, const std::atomic<
         if (g_host->video_frame(g_host->context, stream, &frame) != GS_EXT_OK) {
             return;
         }
-        Sleep(pause);
+        sleepMs(pause);
     }
     if (!stop.load()) {
         endStream(stream);
@@ -1850,7 +1917,7 @@ void sendPictures(uint64_t stream, const std::string& params, const std::atomic<
 void sendTone(uint64_t stream, const std::string& params, const std::atomic<bool>& stop)
 {
     const int blocks = static_cast<int>(numberIn(params, "blocks", 0.0));
-    const auto pause = static_cast<DWORD>(numberIn(params, "pause", 10.0));
+    const auto pause = static_cast<uint32_t>(numberIn(params, "pause", 10.0));
     constexpr uint32_t kFrames = 480;
     std::vector<int16_t> samples(std::size_t{kFrames} * 2);
     for (int block = 0; (blocks == 0 || block < blocks) && !stop.load(); ++block) {
@@ -1870,7 +1937,7 @@ void sendTone(uint64_t stream, const std::string& params, const std::atomic<bool
         if (g_host->audio_samples(g_host->context, stream, &audio) != GS_EXT_OK) {
             return;
         }
-        Sleep(pause);
+        sleepMs(pause);
     }
     if (!stop.load()) {
         endStream(stream);
@@ -2115,9 +2182,9 @@ void unloadAll(void*)
 int32_t probeRun(void*, uint32_t kind, const gs_ext_image* image, const char* params, size_t size, gs_ext_result* out)
 {
     const std::string text(params, size);
-    const auto pause = static_cast<DWORD>(numberIn(text, "sleepMs", 0.0));
+    const auto pause = static_cast<uint32_t>(numberIn(text, "sleepMs", 0.0));
     if (pause > 0) {
-        Sleep(pause);
+        sleepMs(pause);
     }
     if (numberIn(text, "fail", 0.0) != 0.0) {
         constexpr char kWhy[] = "the test engine fails on purpose";
@@ -2130,7 +2197,12 @@ int32_t probeRun(void*, uint32_t kind, const gs_ext_image* image, const char* pa
         return GS_EXT_BAD_ARGUMENT;
     }
     if (numberIn(text, "crash", 0.0) != 0.0) {
+#ifdef _WIN32
         RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+#else
+        std::raise(SIGSEGV);
+        _exit(139);
+#endif
     }
     if (numberIn(text, "broken", 0.0) != 0.0) {
         return giveText(out, GS_EXT_TYPE_JSON, "{\"not\":\"a list\"}");
@@ -2226,7 +2298,7 @@ int32_t counterFrame(void*, const gs_ext_frame* frame, gs_ext_overlay* overlay)
         pause = g_tap.pauseMs;
     }
     if (pause > 0.0) {
-        Sleep(static_cast<DWORD>(pause));
+        sleepMs(static_cast<uint32_t>(pause));
     }
     if (overlay->capacity < 1) {
         return GS_EXT_FAILED;

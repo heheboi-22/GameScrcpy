@@ -257,6 +257,7 @@ Item {
             compare(findChild(overlay, "skip"), null)
             const later = findChild(overlay, "later")
             verify(later.visible)
+            waitForItemPolished(later.parent)
             mouseClick(later)
             compare(overlay.running, false)
             compare(store.seen, [])

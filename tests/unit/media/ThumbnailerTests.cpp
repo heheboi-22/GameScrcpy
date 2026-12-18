@@ -8,8 +8,10 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#ifdef _WIN32
 #include <d3d11.h>
 #include <wrl/client.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -28,7 +30,9 @@ using gs::media::Thumbnail;
 using gs::media::Thumbnailer;
 using gs::media::VideoDecoder;
 using gs::media::VideoFrame;
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace {
 
@@ -63,6 +67,7 @@ std::vector<std::uint8_t> readRecording(const char* name)
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+#ifdef _WIN32
 struct Thumbnails final : FrameSink {
     explicit Thumbnails(ID3D11Device* device) : thumbnailer(device) {}
 
@@ -94,6 +99,7 @@ std::vector<Thumbnail> thumbnailsOf(const char* recordingName, ID3D11Device* dev
     hardware = sink.hardware;
     return sink.made;
 }
+#endif
 
 }
 
@@ -166,6 +172,7 @@ TEST_CASE("R11: a ten-bit picture gives the same thumbnail as the eight-bit one 
     CHECK(std::abs(channel(pixel, 16) - channel(fromNarrow->pixels.front(), 16)) <= 8);
 }
 
+#ifdef _WIN32
 TEST_CASE("thumbnails: a picture the GPU decoded gives the same thumbnail as decoded in software")
 {
     ComPtr<ID3D11Device> device;
@@ -259,3 +266,4 @@ TEST_CASE("thumbnails: asked for without waiting, a GPU picture's thumbnail arri
         CHECK(same != sink.expected.end());
     }
 }
+#endif

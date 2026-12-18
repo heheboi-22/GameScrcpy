@@ -1,9 +1,9 @@
 #pragma once
 
+#include "OsIpc.h"
 #include "gs/exthost/Media.h"
 
-#include <windows.h>
-
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,16 +30,16 @@ public:
     Section& operator=(const Section&) = delete;
 
     [[nodiscard]] static std::optional<Section> make(std::size_t bytes);
-    [[nodiscard]] static std::optional<Section> adopt(HANDLE handle, std::size_t bytes);
+    [[nodiscard]] static std::optional<Section> adopt(IpcHandle handle, std::size_t bytes);
 
-    [[nodiscard]] HANDLE handle() const noexcept { return m_handle; }
+    [[nodiscard]] IpcHandle handle() const noexcept { return m_handle; }
     [[nodiscard]] std::byte* data() const noexcept { return static_cast<std::byte*>(m_view); }
     [[nodiscard]] std::size_t size() const noexcept { return m_size; }
 
 private:
     void close() noexcept;
 
-    HANDLE m_handle = nullptr;
+    IpcHandle m_handle = kInvalidHandle;
     void* m_view = nullptr;
     std::size_t m_size = 0;
 };
@@ -50,11 +50,11 @@ public:
     static constexpr std::uint32_t kSlots = 3;
 
     [[nodiscard]] static std::shared_ptr<FrameRing> make(std::size_t capacity);
-    [[nodiscard]] static std::shared_ptr<FrameRing> adopt(HANDLE section, std::size_t capacity);
+    [[nodiscard]] static std::shared_ptr<FrameRing> adopt(IpcHandle section, std::size_t capacity);
     [[nodiscard]] static std::size_t bytesFor(std::size_t capacity) noexcept;
 
     [[nodiscard]] std::size_t capacity() const noexcept { return m_capacity; }
-    [[nodiscard]] HANDLE handle() const noexcept { return m_section.handle(); }
+    [[nodiscard]] IpcHandle handle() const noexcept { return m_section.handle(); }
     [[nodiscard]] bool write(const FrameView& frame);
     [[nodiscard]] std::optional<FrameView> read();
 
@@ -73,11 +73,11 @@ class SoundRing
 {
 public:
     [[nodiscard]] static std::shared_ptr<SoundRing> make(std::size_t capacity = kSoundRingBytes);
-    [[nodiscard]] static std::shared_ptr<SoundRing> adopt(HANDLE section, std::size_t capacity);
+    [[nodiscard]] static std::shared_ptr<SoundRing> adopt(IpcHandle section, std::size_t capacity);
     [[nodiscard]] static std::size_t bytesFor(std::size_t capacity) noexcept;
 
     [[nodiscard]] std::size_t capacity() const noexcept { return m_capacity; }
-    [[nodiscard]] HANDLE handle() const noexcept { return m_section.handle(); }
+    [[nodiscard]] IpcHandle handle() const noexcept { return m_section.handle(); }
     [[nodiscard]] bool write(const SoundView& sound);
     [[nodiscard]] std::optional<SoundBlock> read();
 
@@ -97,11 +97,11 @@ class StreamBox final : public MediaStream
 {
 public:
     struct Hooks {
-        std::function<void(MediaKind kind, HANDLE section, std::size_t capacity)> made;
+        std::function<void(MediaKind kind, IpcHandle section, std::size_t capacity)> made;
         std::function<void(const std::string& why)> ended;
     };
 
-    StreamBox(std::uint64_t id, HANDLE wake, Hooks hooks);
+    StreamBox(std::uint64_t id, IpcHandle wake, Hooks hooks);
     ~StreamBox() override;
     StreamBox(const StreamBox&) = delete;
     StreamBox& operator=(const StreamBox&) = delete;
@@ -112,7 +112,7 @@ public:
     [[nodiscard]] std::optional<SoundBlock> sound() override;
     [[nodiscard]] std::optional<std::string> ended() const override;
 
-    [[nodiscard]] HANDLE wakeHandle() const noexcept { return m_wake; }
+    [[nodiscard]] IpcHandle wakeHandle() const noexcept { return m_wake; }
     [[nodiscard]] Written writeFrame(const FrameView& frame);
     [[nodiscard]] Written writeSound(const SoundView& sound);
     [[nodiscard]] std::uint64_t droppedSound() const noexcept { return m_droppedSound.load(std::memory_order_relaxed); }
@@ -127,7 +127,7 @@ private:
     void finish(const std::string& why, bool tell);
 
     const std::uint64_t m_id;
-    HANDLE m_wake = nullptr;
+    IpcHandle m_wake = kInvalidHandle;
     Hooks m_hooks;
     mutable std::mutex m_mutex;
     std::shared_ptr<FrameRing> m_frames;
@@ -144,8 +144,8 @@ class SinkBox final : public SinkPort
 {
 public:
     [[nodiscard]] static std::shared_ptr<SinkBox> make(std::uint64_t id, const SinkStart& start);
-    [[nodiscard]] static std::shared_ptr<SinkBox> adopt(std::uint64_t id, const SinkStart& start, HANDLE frames,
-                                                        HANDLE sounds, HANDLE wake);
+    [[nodiscard]] static std::shared_ptr<SinkBox> adopt(std::uint64_t id, const SinkStart& start, IpcHandle frames,
+                                                        IpcHandle sounds, IpcHandle wake);
     ~SinkBox() override;
     SinkBox(const SinkBox&) = delete;
     SinkBox& operator=(const SinkBox&) = delete;
@@ -156,9 +156,15 @@ public:
     [[nodiscard]] std::optional<std::string> ended() const override;
 
     [[nodiscard]] const SinkStart& start() const noexcept { return m_start; }
-    [[nodiscard]] HANDLE framesHandle() const noexcept { return m_frames != nullptr ? m_frames->handle() : nullptr; }
-    [[nodiscard]] HANDLE soundsHandle() const noexcept { return m_sounds != nullptr ? m_sounds->handle() : nullptr; }
-    [[nodiscard]] HANDLE wakeHandle() const noexcept { return m_wake; }
+    [[nodiscard]] IpcHandle framesHandle() const noexcept
+    {
+        return m_frames != nullptr ? m_frames->handle() : kInvalidHandle;
+    }
+    [[nodiscard]] IpcHandle soundsHandle() const noexcept
+    {
+        return m_sounds != nullptr ? m_sounds->handle() : kInvalidHandle;
+    }
+    [[nodiscard]] IpcHandle wakeHandle() const noexcept { return m_wake; }
     [[nodiscard]] bool wait(const std::stop_token& stop);
     [[nodiscard]] std::optional<FrameView> nextFrame();
     [[nodiscard]] std::optional<SoundBlock> nextSound();
@@ -167,13 +173,13 @@ public:
 
 private:
     SinkBox(std::uint64_t id, SinkStart start, std::shared_ptr<FrameRing> frames, std::shared_ptr<SoundRing> sounds,
-            HANDLE wake) noexcept;
+            IpcHandle wake) noexcept;
 
     const std::uint64_t m_id;
     const SinkStart m_start;
     std::shared_ptr<FrameRing> m_frames;
     std::shared_ptr<SoundRing> m_sounds;
-    HANDLE m_wake = nullptr;
+    IpcHandle m_wake = kInvalidHandle;
     mutable std::mutex m_mutex;
     std::optional<std::string> m_ended;
     std::function<void(const std::string& why)> m_tell;

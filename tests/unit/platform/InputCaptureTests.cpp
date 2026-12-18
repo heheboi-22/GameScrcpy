@@ -3,7 +3,9 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -20,9 +22,11 @@ using namespace std::chrono_literals;
 
 namespace {
 
+#ifdef _WIN32
 constexpr USHORT kUsageMouse = 0x02;
 constexpr USHORT kUsageGamepad = 0x05;
 constexpr USHORT kUsageKeyboard = 0x06;
+#endif
 
 class Recorder final : public InputHandler
 {
@@ -75,6 +79,7 @@ public:
     std::vector<Microseconds> resyncs;
 };
 
+#ifdef _WIN32
 std::optional<HWND> registeredTarget(USHORT usage)
 {
     UINT count = 0;
@@ -98,6 +103,7 @@ bool registered(USHORT usage)
 {
     return registeredTarget(usage).has_value();
 }
+#endif
 
 template <typename Predicate>
 bool eventually(Predicate&& predicate, std::chrono::milliseconds limit = 2000ms)
@@ -163,6 +169,7 @@ TEST_CASE("the capture thread wakes the handler at its next wakeup and stays idl
     CHECK(recorder.wakes.size() == 1);
 }
 
+#ifdef _WIN32
 TEST_CASE("keyboard and mouse are captured only while there is a target, gamepad arrival always (ADR-0069)")
 {
     const HWND hidden = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
@@ -205,6 +212,7 @@ TEST_CASE("only a window that is, or owns, the system foreground window counts a
     CHECK_FALSE(isInFront(reinterpret_cast<std::uintptr_t>(hidden)));
     DestroyWindow(hidden);
 }
+#endif
 
 TEST_CASE("the foreground watcher hooks foreground changes and unhooks on destruction (ADR-0069)")
 {

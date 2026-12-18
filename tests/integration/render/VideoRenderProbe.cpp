@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -541,14 +542,7 @@ bool checkQuality(QQuickWindow& window, gs::render::VideoItem& video, gs::render
 
 int main(int argc, char* argv[])
 {
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
-    qputenv("QT_QPA_DISABLE_REDIRECTION_SURFACE", "1");
-    if (!qEnvironmentVariableIsSet("QT_D3D_NO_VBLANK_THREAD")) {
-        qputenv("QT_D3D_NO_VBLANK_THREAD", "1");
-    }
-    if (!qEnvironmentVariableIsSet("QT_QPA_UPDATE_IDLE_TIME")) {
-        qputenv("QT_QPA_UPDATE_IDLE_TIME", "0");
-    }
+    gs::render::GraphicsDevice::configureQtGraphicsApi();
     if (std::any_of(argv + 1, argv + argc, [](const char* argument) {
             return std::strcmp(argument, "--check-filter") == 0 || std::strcmp(argument, "--check-quality") == 0;
         })) {
@@ -630,7 +624,7 @@ int main(int argc, char* argv[])
 
     std::vector<std::uint8_t> recording;
     if (!pattern) {
-        std::ifstream file(parser.positionalArguments().front().toStdWString(), std::ios::binary);
+        std::ifstream file(std::filesystem::path(parser.positionalArguments().front().toStdU16String()), std::ios::binary);
         recording.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
     }
     std::vector<gs::protocol::MediaPacket> packets;

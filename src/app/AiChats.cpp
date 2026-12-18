@@ -244,6 +244,9 @@ QString aiConnectionLog(const QString& log, const QString& home, int most)
     if (!home.isEmpty()) {
         text.replace(QDir::toNativeSeparators(home), u"~"_s, Qt::CaseInsensitive);
         text.replace(QDir::fromNativeSeparators(home), u"~"_s, Qt::CaseInsensitive);
+        QString backslashed = home;
+        backslashed.replace(u'/', u'\\');
+        text.replace(backslashed, u"~"_s, Qt::CaseInsensitive);
     }
     return u"Recent lines about phones connecting and mirroring, oldest first:\n"_s + text;
 }

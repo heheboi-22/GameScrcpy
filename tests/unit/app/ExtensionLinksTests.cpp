@@ -10,7 +10,9 @@
 #include <QUrl>
 #include <QUuid>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -48,6 +50,7 @@ private:
     std::unique_ptr<QCoreApplication> m_application;
 };
 
+#if defined(_WIN32)
 class RegistryScratch
 {
 public:
@@ -71,6 +74,7 @@ public:
 private:
     QString m_root;
 };
+#endif
 
 QString installLink(const QString& query)
 {
@@ -149,6 +153,7 @@ TEST_CASE("ADR-0112: a link counts only as the one argument however the command 
         CHECK(gs::app::linkArgument(arguments, commandLineOf(arguments)) == QString());
     }
 
+#if defined(_WIN32)
     const QString oneForTheRuntime = QStringLiteral("gamescrcpy://x\" --profile \\\\attacker\\share\\profile.json");
     CHECK(gs::app::linkArgument({oneForTheRuntime},
                                 launchedWith(QStringLiteral(
@@ -160,6 +165,7 @@ TEST_CASE("ADR-0112: a link counts only as the one argument however the command 
                                 launchedWith(QStringLiteral(
                                     "\"gamescrcpy://x\"\"\" --profile \\\\attacker\\share\\profile.json\""))) ==
           QString());
+#endif
 
     for (const QStringList& arguments :
          {QStringList{QStringLiteral("profile.json")}, QStringList{QStringLiteral("--safe-mode")}, QStringList{}}) {
@@ -266,12 +272,20 @@ TEST_CASE("ADR-0112: a second GameScrcpy hands its link to the running one over 
     CHECK_FALSE(LinkHandover::send(name, QStringLiteral("gamescrcpy://extension/a.b\ngamescrcpy://x"),
                                    std::chrono::milliseconds(200)));
 
+#if defined(_WIN32)
     const QString pipe = gs::app::linkPipeName(std::filesystem::path(L"C:/Data/GameScrcpy"));
     CHECK(pipe.startsWith(QStringLiteral("GameScrcpy-links-")));
     CHECK(pipe == gs::app::linkPipeName(std::filesystem::path(L"c:\\data\\gamescrcpy")));
     CHECK(pipe != gs::app::linkPipeName(std::filesystem::path(L"C:/Portable/GameScrcpy/data")));
+#else
+    const QString pipe = gs::app::linkPipeName(std::filesystem::path("/tmp/data/GameScrcpy"));
+    CHECK(pipe.startsWith(QStringLiteral("GameScrcpy-links-")));
+    CHECK(pipe == gs::app::linkPipeName(std::filesystem::path("/tmp/data/./GameScrcpy/")));
+    CHECK(pipe != gs::app::linkPipeName(std::filesystem::path("/tmp/portable/GameScrcpy/data")));
+#endif
 }
 
+#if defined(_WIN32)
 TEST_CASE("ADR-0112: gamescrcpy:// is registered for one copy under the current user and removed only by that copy")
 {
     const RegistryScratch scratch;
@@ -309,6 +323,7 @@ TEST_CASE("ADR-0112: gamescrcpy:// is registered for one copy under the current 
     CHECK(links.unregisterLinks());
     CHECK(links.registration() == QStringLiteral("none"));
 }
+#endif
 
 TEST_CASE("ADR-0112: opening a link asks to show the extension, and a link that cannot be opened only says so")
 {

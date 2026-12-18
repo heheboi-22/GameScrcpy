@@ -19,12 +19,7 @@ enum SlotState : std::uint32_t { kFree = 0, kWriting = 1, kWaiting = 2, kReading
 
 TapSection::~TapSection()
 {
-    if (m_view != nullptr) {
-        UnmapViewOfFile(m_view);
-    }
-    if (m_mapping != nullptr) {
-        CloseHandle(m_mapping);
-    }
+    closeSharedMemory(m_mapping, m_view, static_cast<std::size_t>(m_bytes));
 }
 
 std::unique_ptr<TapSection> TapSection::create(std::uint32_t width, std::uint32_t height)
@@ -35,13 +30,7 @@ std::unique_ptr<TapSection> TapSection::create(std::uint32_t width, std::uint32_
     const std::uint64_t slotBytes = std::uint64_t{4} * width * height;
     const std::uint64_t total = kDataOffset + kTapSlots * slotBytes;
     auto made = std::make_unique<TapSection>();
-    made->m_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(total >> 32),
-                                         static_cast<DWORD>(total & 0xFFFFFFFFu), nullptr);
-    if (made->m_mapping == nullptr) {
-        return nullptr;
-    }
-    made->m_view = MapViewOfFile(made->m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(total));
-    if (made->m_view == nullptr) {
+    if (!createSharedMemory(static_cast<std::size_t>(total), made->m_mapping, made->m_view)) {
         return nullptr;
     }
     made->m_bytes = total;
@@ -53,15 +42,14 @@ std::unique_ptr<TapSection> TapSection::create(std::uint32_t width, std::uint32_
     return made;
 }
 
-std::unique_ptr<TapSection> TapSection::open(HANDLE mapping, std::uint64_t bytes)
+std::unique_ptr<TapSection> TapSection::open(IpcHandle mapping, std::uint64_t bytes)
 {
     auto made = std::make_unique<TapSection>();
     made->m_mapping = mapping;
-    if (mapping == nullptr || bytes <= kDataOffset || bytes > kMostBytes) {
+    if (!validHandle(mapping) || bytes <= kDataOffset || bytes > kMostBytes) {
         return nullptr;
     }
-    made->m_view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(bytes));
-    if (made->m_view == nullptr) {
+    if (!openSharedMemory(mapping, static_cast<std::size_t>(bytes), false, made->m_view)) {
         return nullptr;
     }
     made->m_bytes = bytes;

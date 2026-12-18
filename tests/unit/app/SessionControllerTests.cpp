@@ -146,8 +146,10 @@ public:
         m_controller.stop();
         return settle(
             [this] {
-                return m_state && (m_state->phase == session::SessionPhase::Stopped ||
-                                   m_state->phase == session::SessionPhase::Failed);
+                const auto donePhase = [](session::SessionPhase phase) {
+                    return phase == session::SessionPhase::Stopped || phase == session::SessionPhase::Failed;
+                };
+                return m_state && donePhase(m_state->phase) && donePhase(m_controller.phase());
             },
             15s);
     }
@@ -887,7 +889,7 @@ TEST_CASE("R12: the picture step closes only once the first frame is in, and a n
     for (const protocol::Bytes& packet : recordedVideo()) {
         REQUIRE(rig.device().sendVideoBytes(packet));
     }
-    REQUIRE(settle([&rig] { return rig.controller().picturePresent(); }, 10s));
+    REQUIRE(settle([&rig, &pictured] { return rig.controller().picturePresent() && pictured; }, 10s));
     CHECK(pictured);
 
     REQUIRE(rig.stop());

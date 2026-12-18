@@ -48,12 +48,26 @@ QString AppInfo::date() const
 
 QString AppInfo::build() const
 {
-    return QStringLiteral("%1 · MSVC %2.%3.%4 · Qt %5")
-        .arg(QStringLiteral(GS_BUILD_CONFIG))
+#if defined(_MSC_VER)
+    const QString compiler = QStringLiteral("MSVC %1.%2.%3")
         .arg(_MSC_VER / 100)
         .arg(_MSC_VER % 100)
-        .arg(_MSC_FULL_VER % 100000)
-        .arg(QString::fromLatin1(qVersion()));
+        .arg(_MSC_FULL_VER % 100000);
+#elif defined(__clang__)
+    const QString compiler = QStringLiteral("Clang %1.%2.%3")
+        .arg(__clang_major__)
+        .arg(__clang_minor__)
+        .arg(__clang_patchlevel__);
+#elif defined(__GNUC__)
+    const QString compiler = QStringLiteral("GCC %1.%2.%3")
+        .arg(__GNUC__)
+        .arg(__GNUC_MINOR__)
+        .arg(__GNUC_PATCHLEVEL__);
+#else
+    const QString compiler = QStringLiteral("C++");
+#endif
+    return QStringLiteral("%1 · %2 · Qt %3")
+        .arg(QStringLiteral(GS_BUILD_CONFIG), compiler, QString::fromLatin1(qVersion()));
 }
 
 QVariantList AppInfo::licenses() const

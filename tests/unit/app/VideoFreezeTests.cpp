@@ -38,6 +38,7 @@ public:
     QSize paint()
     {
         m_node = updatePaintNode(m_node, nullptr);
+        m_node->preprocess();
         static_cast<QSGRenderNode*>(m_node)->prepare();
         m_node = updatePaintNode(m_node, nullptr);
         return frameSize();

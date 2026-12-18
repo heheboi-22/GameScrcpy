@@ -2,6 +2,7 @@
 
 #include "gs/base/Expected.h"
 #include "gs/base/ThreadChecker.h"
+#include "gs/media/GpuHandle.h"
 #include "gs/protocol/Codec.h"
 
 #include <cstddef>
@@ -10,8 +11,6 @@
 #include <string>
 
 struct AVFrame;
-struct ID3D11Device;
-struct ID3D11Texture2D;
 
 namespace gs::media {
 
@@ -28,7 +27,7 @@ class VideoFrame
 {
 public:
     [[nodiscard]] static VideoFrame adopt(AVFrame* frame, std::uint16_t session, std::int64_t receivedUs) noexcept;
-    [[nodiscard]] static VideoFrame wrapTexture(ID3D11Texture2D* texture, unsigned slice, int width, int height,
+    [[nodiscard]] static VideoFrame wrapTexture(NativeGpuTexture texture, unsigned slice, int width, int height,
                                                 std::shared_ptr<void> owner, std::int64_t ptsUs,
                                                 std::uint16_t session, std::int64_t receivedUs, VideoColor color = {});
     [[nodiscard]] static VideoFrame copyNv12(const std::uint8_t* luma, std::ptrdiff_t lumaPitch,
@@ -94,7 +93,7 @@ struct VideoDecoderOptions {
 class VideoDecoder
 {
 public:
-    explicit VideoDecoder(ID3D11Device* device = nullptr, VideoDecoderOptions options = {});
+    explicit VideoDecoder(NativeGpuDevice device = nullptr, VideoDecoderOptions options = {});
     ~VideoDecoder();
     VideoDecoder(const VideoDecoder&) = delete;
     VideoDecoder& operator=(const VideoDecoder&) = delete;

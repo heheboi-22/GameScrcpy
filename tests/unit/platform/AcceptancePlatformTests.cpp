@@ -4,7 +4,9 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -18,6 +20,7 @@
 
 using namespace std::chrono_literals;
 
+#ifdef _WIN32
 namespace {
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -113,3 +116,4 @@ TEST_CASE(kCrashTestName * doctest::skip(kAddressSanitizer))
 
     CHECK(contentsOf(folder / "gamescrcpy.log") == lastWords);
 }
+#endif

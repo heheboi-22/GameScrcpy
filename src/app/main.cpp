@@ -468,14 +468,7 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
-    qputenv("QT_QPA_DISABLE_REDIRECTION_SURFACE", "1");
-    if (!qEnvironmentVariableIsSet("QT_D3D_NO_VBLANK_THREAD")) {
-        qputenv("QT_D3D_NO_VBLANK_THREAD", "1");
-    }
-    if (!qEnvironmentVariableIsSet("QT_QPA_UPDATE_IDLE_TIME")) {
-        qputenv("QT_QPA_UPDATE_IDLE_TIME", "0");
-    }
+    gs::render::GraphicsDevice::configureQtGraphicsApi();
 
     QGuiApplication app(argc, argv);
     if (!qEnvironmentVariableIsSet("QT_D3D_MAX_FRAME_LATENCY")) {

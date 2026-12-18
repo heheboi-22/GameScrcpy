@@ -6,14 +6,19 @@
 #include <gs/media/FrameSnapshot.h>
 #include <gs/platform/TextReader.h>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <doctest/doctest.h>
 
 #include <QCoreApplication>
+#include <QFont>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 
 #include <algorithm>
 #include <array>
@@ -100,6 +105,7 @@ std::shared_ptr<const gs::media::LumaSnapshot> solidShot(int width, int height, 
 
 std::shared_ptr<const gs::media::LumaSnapshot> textShot(int width, int height, std::wstring_view text)
 {
+#if defined(_WIN32)
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
@@ -138,6 +144,30 @@ std::shared_ptr<const gs::media::LumaSnapshot> textShot(int width, int height, s
     DeleteObject(bitmap);
     DeleteDC(dc);
     return shot;
+#else
+    QImage image(width, height, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+        QFont font;
+        font.setPixelSize(28);
+        painter.setFont(font);
+        painter.setPen(Qt::black);
+        painter.drawText(QRect(40, 40, width - 40, height - 40), Qt::AlignLeft | Qt::AlignTop,
+                         QString::fromWCharArray(text.data(), static_cast<qsizetype>(text.size())));
+    }
+    std::shared_ptr<gs::media::LumaSnapshot> shot = blankShot(width, height);
+    for (int y = 0; y < height; ++y) {
+        const auto* row = image.constScanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4;
+            shot->luma[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)] =
+                static_cast<std::uint8_t>((pixel[0] + pixel[1] + pixel[2]) / 3);
+        }
+    }
+    return shot;
+#endif
 }
 
 struct FakeState {

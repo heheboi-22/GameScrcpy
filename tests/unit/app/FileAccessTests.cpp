@@ -16,8 +16,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#if defined(_WIN32)
 #include <windows.h>
 #include <winioctl.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -98,6 +100,7 @@ QString native(const std::filesystem::path& path)
     return QString::fromStdWString(path.wstring());
 }
 
+#if defined(_WIN32)
 constexpr std::size_t kMostJunctionPath = 1024;
 
 struct MountPoint {
@@ -110,9 +113,11 @@ struct MountPoint {
     WORD printLength = 0;
     WCHAR path[kMostJunctionPath] = {};
 };
+#endif
 
 bool makeJunction(const std::filesystem::path& link, const std::filesystem::path& target)
 {
+#if defined(_WIN32)
     std::error_code error;
     static_cast<void>(std::filesystem::create_directory(link, error));
     const std::wstring substitute = L"\\??\\" + std::filesystem::absolute(target, error).wstring();
@@ -135,6 +140,11 @@ bool makeJunction(const std::filesystem::path& link, const std::filesystem::path
                                       nullptr, 0, &returned, nullptr);
     CloseHandle(handle);
     return made != FALSE;
+#else
+    std::error_code error;
+    std::filesystem::create_directory_symlink(target, link, error);
+    return !error;
+#endif
 }
 
 struct Fixture {

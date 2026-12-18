@@ -23,8 +23,8 @@ class SinkBox;
 inline constexpr std::chrono::microseconds kNodeBudget{100'000};
 
 struct SourceHooks {
-    void* wake = nullptr;
-    std::function<void(MediaKind kind, void* section, std::size_t capacity)> made;
+    std::intptr_t wake = -1;
+    std::function<void(MediaKind kind, std::intptr_t section, std::size_t capacity)> made;
     std::function<void(const std::string& why)> ended;
 };
 

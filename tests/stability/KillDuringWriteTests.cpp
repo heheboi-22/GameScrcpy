@@ -5,7 +5,13 @@
 
 #include <doctest/doctest.h>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -45,7 +51,13 @@ class TemporaryDirectory
 public:
     TemporaryDirectory()
         : m_path(fs::temp_directory_path() /
-                 ("gs-persist-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(s_next++)))
+                 ("gs-persist-" +
+#if defined(_WIN32)
+                  std::to_string(::GetCurrentProcessId())
+#else
+                  std::to_string(::getpid())
+#endif
+                  + "-" + std::to_string(s_next++)))
     {
         fs::create_directories(m_path);
     }
@@ -68,22 +80,46 @@ class SharedProgress
 {
 public:
     SharedProgress()
+#if defined(_WIN32)
         : m_name(std::format("Local\\gs-persist-{}-{}", ::GetCurrentProcessId(), s_next++))
         , m_mapping(::CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(WriterProgress),
                                          m_name.c_str()))
         , m_view(m_mapping != nullptr ? ::MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(WriterProgress))
                                       : nullptr)
+#else
+        : m_name(std::format("/gs-persist-{}-{}", ::getpid(), s_next++))
+        , m_fd(::shm_open(m_name.c_str(), O_CREAT | O_RDWR, 0600))
+        , m_view(nullptr)
+#endif
     {
+#if !defined(_WIN32)
+        if (m_fd >= 0 && ::ftruncate(m_fd, sizeof(WriterProgress)) == 0) {
+            void* mapped = ::mmap(nullptr, sizeof(WriterProgress), PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0);
+            if (mapped != MAP_FAILED) {
+                m_view = mapped;
+            }
+        }
+#endif
     }
 
     ~SharedProgress()
     {
+#if defined(_WIN32)
         if (m_view != nullptr) {
             ::UnmapViewOfFile(m_view);
         }
         if (m_mapping != nullptr) {
             ::CloseHandle(m_mapping);
         }
+#else
+        if (m_view != nullptr) {
+            ::munmap(m_view, sizeof(WriterProgress));
+        }
+        if (m_fd >= 0) {
+            ::close(m_fd);
+            ::shm_unlink(m_name.c_str());
+        }
+#endif
     }
 
     SharedProgress(const SharedProgress&) = delete;
@@ -97,7 +133,11 @@ public:
 private:
     static inline std::atomic<int> s_next = 0;
     std::string m_name;
+#if defined(_WIN32)
     HANDLE m_mapping;
+#else
+    int m_fd;
+#endif
     void* m_view;
 };
 
@@ -107,22 +147,58 @@ public:
     ScopedVariable(const wchar_t* name, const wchar_t* value)
         : m_name(name)
     {
+#if defined(_WIN32)
         std::array<wchar_t, 32768> buffer{};
         const DWORD length = ::GetEnvironmentVariableW(name, buffer.data(), static_cast<DWORD>(buffer.size()));
         if (length > 0 && length < buffer.size()) {
             m_previous = std::wstring(buffer.data(), length);
         }
         ::SetEnvironmentVariableW(name, value);
+#else
+        std::string narrowName;
+        for (const wchar_t* p = name; *p != L'\0'; ++p) {
+            narrowName.push_back(static_cast<char>(*p));
+        }
+        m_narrowName = narrowName;
+        if (const char* existing = std::getenv(m_narrowName.c_str()); existing != nullptr) {
+            m_previousNarrow = existing;
+        }
+        if (value != nullptr) {
+            std::string narrowVal;
+            for (const wchar_t* p = value; *p != L'\0'; ++p) {
+                narrowVal.push_back(static_cast<char>(*p));
+            }
+            ::setenv(m_narrowName.c_str(), narrowVal.c_str(), 1);
+        } else {
+            ::unsetenv(m_narrowName.c_str());
+        }
+#endif
     }
 
-    ~ScopedVariable() { ::SetEnvironmentVariableW(m_name, m_previous ? m_previous->c_str() : nullptr); }
+    ~ScopedVariable()
+    {
+#if defined(_WIN32)
+        ::SetEnvironmentVariableW(m_name, m_previous ? m_previous->c_str() : nullptr);
+#else
+        if (m_previousNarrow) {
+            ::setenv(m_narrowName.c_str(), m_previousNarrow->c_str(), 1);
+        } else {
+            ::unsetenv(m_narrowName.c_str());
+        }
+#endif
+    }
 
     ScopedVariable(const ScopedVariable&) = delete;
     ScopedVariable& operator=(const ScopedVariable&) = delete;
 
 private:
     const wchar_t* m_name;
+#if defined(_WIN32)
     std::optional<std::wstring> m_previous;
+#else
+    std::string m_narrowName;
+    std::optional<std::string> m_previousNarrow;
+#endif
 };
 
 std::string generic(const fs::path& path)
@@ -396,7 +472,8 @@ TEST_CASE("settings, devices, profiles and patches stay whole when the app is ki
     const std::optional<gs::input::Profile> base = gs::stability::loadTemplate();
     REQUIRE(base);
     const TemporaryDirectory directory;
-    const ScopedVariable dataDirectory(L"GS_DATA_DIR", directory.path().c_str());
+    const std::wstring dataDirWide = directory.path().wstring();
+    const ScopedVariable dataDirectory(L"GS_DATA_DIR", dataDirWide.c_str());
     SharedProgress shared;
     REQUIRE(shared.valid());
 

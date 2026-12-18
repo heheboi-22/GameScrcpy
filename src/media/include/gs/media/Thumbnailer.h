@@ -1,12 +1,13 @@
 #pragma once
 
+#include "gs/media/GpuHandle.h"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
 
 struct AVFrame;
-struct ID3D11Device;
 
 namespace gs::media {
 
@@ -23,7 +24,7 @@ struct Thumbnail {
 class Thumbnailer
 {
 public:
-    explicit Thumbnailer(ID3D11Device* device = nullptr);
+    explicit Thumbnailer(NativeGpuDevice device = nullptr);
     ~Thumbnailer();
     Thumbnailer(const Thumbnailer&) = delete;
     Thumbnailer& operator=(const Thumbnailer&) = delete;

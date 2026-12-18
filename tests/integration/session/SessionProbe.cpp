@@ -40,7 +40,11 @@
 #include <QQuickWindow>
 #include <QTimer>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <csignal>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -113,6 +117,7 @@ public:
 StderrSink g_logSink;
 std::atomic<QGuiApplication*> g_app{nullptr};
 
+#if defined(_WIN32)
 BOOL WINAPI onConsoleControl(DWORD type)
 {
     if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) {
@@ -124,6 +129,15 @@ BOOL WINAPI onConsoleControl(DWORD type)
     }
     return TRUE;
 }
+#else
+void onPosixSignal(int)
+{
+    g_interrupted.store(true);
+    if (QGuiApplication* app = g_app.load(); app != nullptr) {
+        QMetaObject::invokeMethod(app, [] { QCoreApplication::quit(); }, Qt::QueuedConnection);
+    }
+}
+#endif
 
 std::string number(double value, int decimals)
 {
@@ -264,7 +278,8 @@ class ProbeListener final : public SessionListener, private media::FrameSink
 {
 public:
     ProbeListener(app::SessionMetrics& metrics, std::shared_ptr<render::FrameSlot> slot,
-                  std::shared_ptr<app::LatencyMeter> meter, ID3D11Device* decoderDevice, ID3D11Device* samplerDevice)
+                  std::shared_ptr<app::LatencyMeter> meter, media::NativeGpuDevice decoderDevice,
+                  media::NativeGpuDevice samplerDevice)
         : m_metrics(metrics), m_slot(std::move(slot)), m_meter(std::move(meter)), m_decoderDevice(decoderDevice),
           m_samplerDevice(samplerDevice)
     {
@@ -468,8 +483,8 @@ private:
     app::SessionMetrics& m_metrics;
     std::shared_ptr<render::FrameSlot> m_slot;
     std::shared_ptr<app::LatencyMeter> m_meter;
-    ID3D11Device* m_decoderDevice;
-    ID3D11Device* m_samplerDevice;
+    media::NativeGpuDevice m_decoderDevice;
+    media::NativeGpuDevice m_samplerDevice;
     Session* m_session = nullptr;
 
     mutable std::mutex m_mutex;
@@ -1072,11 +1087,16 @@ int usage(const char* message)
 
 int main(int argc, char* argv[])
 {
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
+    gs::render::GraphicsDevice::configureQtGraphicsApi();
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("gs_session_probe"));
     g_app.store(&app);
+#if defined(_WIN32)
     SetConsoleCtrlHandler(onConsoleControl, TRUE);
+#else
+    std::signal(SIGINT, onPosixSignal);
+    std::signal(SIGTERM, onPosixSignal);
+#endif
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -1266,6 +1286,11 @@ int main(int argc, char* argv[])
     run.start();
     const int code = app.exec();
     run.finish();
+#if defined(_WIN32)
     SetConsoleCtrlHandler(onConsoleControl, FALSE);
+#else
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
+#endif
     return code == 0 && run.succeeded() ? 0 : 1;
 }

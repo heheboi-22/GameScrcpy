@@ -1,13 +1,13 @@
 #pragma once
 
+#include <gs/media/GpuHandle.h>
+
 #include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
-struct ID3D11Device;
-struct ID3D11DeviceContext;
 class QQuickWindow;
 
 namespace gs::render {
@@ -15,13 +15,14 @@ namespace gs::render {
 class GraphicsDevice
 {
 public:
+    static void configureQtGraphicsApi();
     [[nodiscard]] static std::unique_ptr<GraphicsDevice> create(bool debugLayer = false, bool forceWarp = false);
     ~GraphicsDevice();
     GraphicsDevice(const GraphicsDevice&) = delete;
     GraphicsDevice& operator=(const GraphicsDevice&) = delete;
 
-    [[nodiscard]] ID3D11Device* device() const noexcept { return m_device; }
-    [[nodiscard]] ID3D11DeviceContext* context() const noexcept { return m_context; }
+    [[nodiscard]] media::NativeGpuDevice device() const noexcept { return m_device; }
+    [[nodiscard]] void* context() const noexcept { return m_context; }
     [[nodiscard]] bool warp() const noexcept { return m_warp; }
     [[nodiscard]] bool debugLayer() const noexcept { return m_debugLayer; }
     [[nodiscard]] const std::string& description() const noexcept { return m_description; }
@@ -32,8 +33,8 @@ public:
 private:
     GraphicsDevice() = default;
 
-    ID3D11Device* m_device = nullptr;
-    ID3D11DeviceContext* m_context = nullptr;
+    media::NativeGpuDevice m_device = nullptr;
+    void* m_context = nullptr;
     bool m_warp = false;
     bool m_debugLayer = false;
     std::string m_description;

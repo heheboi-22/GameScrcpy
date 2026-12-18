@@ -2,10 +2,10 @@
 
 #include "HostProtocol.h"
 
-#include <windows.h>
+#include "gs/platform/Process.h"
 
+#include <array>
 #include <format>
-#include <memory>
 #include <stop_token>
 #include <string>
 
@@ -26,30 +26,21 @@ AdbResult<int> checkVersion(int version)
 AdbResult<void> startServer(const std::filesystem::path& adbExecutable, std::uint16_t port,
                             std::chrono::milliseconds timeout, const std::stop_token& stop)
 {
-    std::wstring commandLine = std::format(L"\"{}\" -P {} start-server", adbExecutable.native(), port);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(adbExecutable.c_str(), commandLine.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+    const std::array<std::string, 3> args = {"-P", std::to_string(port), "start-server"};
+    const platform::ProcessResult result = platform::runProcess(adbExecutable, args, timeout, stop);
+    if (!result.started) {
         return detail::failure(AdbErrorKind::LaunchFailed,
-                               std::format("cannot run the bundled adb (error {})", GetLastError()));
+                               std::format("cannot run the bundled adb (error {})", result.osError));
     }
-    CloseHandle(process.hThread);
-    HANDLE const raw = process.hProcess;
-    const auto closer = std::unique_ptr<void, decltype(&CloseHandle)>(raw, &CloseHandle);
-    const std::stop_callback cancel(stop, [handle = raw] { ::TerminateProcess(handle, 1); });
-    const DWORD waited = WaitForSingleObject(raw, static_cast<DWORD>(timeout.count()));
-    DWORD exitCode = 0;
-    GetExitCodeProcess(raw, &exitCode);
-    if (stop.stop_requested()) {
+    if (result.cancelled) {
         return detail::failure(AdbErrorKind::Io, "adb start-server was cancelled");
     }
-    if (waited != WAIT_OBJECT_0) {
+    if (result.timedOut) {
         return detail::failure(AdbErrorKind::LaunchFailed, "adb start-server did not finish in time");
     }
-    if (exitCode != 0) {
-        return detail::failure(AdbErrorKind::LaunchFailed, std::format("adb start-server exited with {}", exitCode));
+    if (result.exitCode != 0) {
+        return detail::failure(AdbErrorKind::LaunchFailed,
+                               std::format("adb start-server exited with {}", result.exitCode));
     }
     return {};
 }

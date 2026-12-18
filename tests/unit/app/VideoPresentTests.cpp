@@ -19,14 +19,18 @@
 #include <memory>
 #include <vector>
 
+#if defined(_WIN32)
 #include <d3d11.h>
+#endif
 
 using gs::media::VideoFrame;
 using gs::render::croppedSize;
 using gs::render::fitted;
 using gs::render::FrameSlot;
+#if defined(_WIN32)
 using gs::render::HardwareSurface;
 using gs::render::hardwareSurfaceOf;
+#endif
 using gs::render::PresentClock;
 using gs::render::VideoItem;
 
@@ -52,6 +56,7 @@ public:
     void paint()
     {
         m_node = updatePaintNode(m_node, nullptr);
+        m_node->preprocess();
         static_cast<QSGRenderNode*>(m_node)->prepare();
         m_node = updatePaintNode(m_node, nullptr);
     }
@@ -123,6 +128,7 @@ TEST_CASE("R10: the present clock leaves the swap chain alone, whatever GS_PRESE
     }
 }
 
+#if defined(_WIN32)
 TEST_CASE("R10: a hardware frame that cannot be sampled as it is goes through the CPU instead of vanishing")
 {
     CHECK(hardwareSurfaceOf(DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE) == HardwareSurface::Sampled);
@@ -142,6 +148,7 @@ TEST_CASE("R11: the picture reader stages P010 the same way as NV12, and a forma
     CHECK(hardwareSurfaceOf(DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE) == HardwareSurface::Refused);
     CHECK(hardwareSurfaceOf(DXGI_FORMAT_NV11, D3D11_BIND_SHADER_RESOURCE) == HardwareSurface::Refused);
 }
+#endif
 
 TEST_CASE("R11: a picture in a graphic format the device cannot show says why once instead of retrying every frame")
 {

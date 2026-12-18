@@ -1,9 +1,11 @@
 #include "gs/exthost/Server.h"
 
 #include "Channel.h"
-#include "MediaRing.h"
-#include "TapSection.h"
+#include "HostProcess.h"
 #include "ImageSection.h"
+#include "MediaRing.h"
+#include "OsIpc.h"
+#include "TapSection.h"
 #include "Wire.h"
 
 #include "gs/exthost/InProcess.h"
@@ -34,7 +36,7 @@ namespace gs::exthost {
 
 namespace {
 
-constexpr DWORD kStartWaitMs = 10'000;
+constexpr std::chrono::milliseconds kStartWaitMs{10'000};
 constexpr auto kClaimAnswerWait = std::chrono::seconds(2);
 constexpr auto kClaimWaitedWait = std::chrono::seconds(6);
 constexpr auto kServiceWait = std::chrono::seconds(12);
@@ -59,11 +61,37 @@ std::filesystem::path pathOf(const std::string& text)
 class Link final : public HostServices
 {
 public:
-    Link(detail::Channel& channel, HANDLE parent) noexcept
+    Link(detail::Channel& channel, detail::IpcHandle parent) noexcept
         : m_channel(channel)
         , m_parent(parent)
         , m_main(std::this_thread::get_id())
     {
+    }
+
+    [[nodiscard]] detail::Channel& channel() noexcept { return m_channel; }
+
+    void sendMediaRing(std::uint64_t id, MediaKind made, detail::IpcHandle section, std::size_t capacity)
+    {
+        detail::WireWriter checkOut;
+        checkOut.u32(static_cast<std::uint32_t>(made));
+        checkOut.u64(capacity);
+        checkOut.u64(0);
+        std::unique_lock lock(m_mutex);
+        m_room.wait(lock, [this, &checkOut] { return m_shut || m_channel.toApp().hasRoomFor(checkOut.bytes()); });
+        if (m_shut) {
+            return;
+        }
+        std::uint64_t token = 0;
+        if (!m_channel.sendHandle(detail::kInvalidHandle, section, false, token)) {
+            return;
+        }
+        detail::WireWriter out;
+        out.u32(static_cast<std::uint32_t>(made));
+        out.u64(capacity);
+        out.u64(token);
+        if (m_channel.toApp().write(detail::Kind::MediaRing, id, out.bytes())) {
+            detail::signalWakeEvent(m_channel.toAppEvent());
+        }
     }
 
     ClaimResult claim(std::string_view resource, bool wait) override
@@ -302,7 +330,7 @@ public:
                 return false;
             }
             if (m_channel.toApp().write(kind, id, payload)) {
-                SetEvent(m_channel.toAppEvent());
+                detail::signalWakeEvent(m_channel.toAppEvent());
                 return true;
             }
         }
@@ -321,7 +349,7 @@ public:
                 return false;
             }
             m_unacked += bytes.size();
-            SetEvent(m_channel.toAppEvent());
+            detail::signalWakeEvent(m_channel.toAppEvent());
             return true;
         }
         for (;;) {
@@ -333,7 +361,7 @@ public:
             }
             if (m_channel.toApp().write(detail::Kind::StreamData, id, bytes)) {
                 m_unacked += bytes.size();
-                SetEvent(m_channel.toAppEvent());
+                detail::signalWakeEvent(m_channel.toAppEvent());
                 return true;
             }
         }
@@ -366,7 +394,7 @@ public:
             noteUnsent("a message");
             return false;
         }
-        SetEvent(m_channel.toAppEvent());
+        detail::signalWakeEvent(m_channel.toAppEvent());
         return true;
     }
 
@@ -485,10 +513,13 @@ private:
             if (left.count() <= 0) {
                 return;
             }
-            const HANDLE waits[] = {m_channel.toHostEvent(), m_parent};
-            const DWORD waited =
-                WaitForMultipleObjects(m_parent != nullptr ? 2 : 1, waits, FALSE, static_cast<DWORD>(left.count()));
-            if (waited != WAIT_OBJECT_0 && waited != WAIT_TIMEOUT) {
+            const std::array<detail::WaitTarget, 2> waits{
+                detail::WaitTarget{m_channel.toHostEvent(), true},
+                detail::WaitTarget{m_parent, false},
+            };
+            const std::span<const detail::WaitTarget> activeWaits(waits.data(), detail::validHandle(m_parent) ? 2 : 1);
+            const detail::WaitOutcome waited = detail::waitAny(activeWaits, left);
+            if (waited != detail::WaitOutcome::First && waited != detail::WaitOutcome::Timeout) {
                 close();
                 return;
             }
@@ -552,10 +583,13 @@ private:
             if (left.count() <= 0) {
                 return;
             }
-            const HANDLE waits[] = {m_channel.toHostEvent(), m_parent};
-            const DWORD waited =
-                WaitForMultipleObjects(m_parent != nullptr ? 2 : 1, waits, FALSE, static_cast<DWORD>(left.count()));
-            if (waited != WAIT_OBJECT_0 && waited != WAIT_TIMEOUT) {
+            const std::array<detail::WaitTarget, 2> waits{
+                detail::WaitTarget{m_channel.toHostEvent(), true},
+                detail::WaitTarget{m_parent, false},
+            };
+            const std::span<const detail::WaitTarget> activeWaits(waits.data(), detail::validHandle(m_parent) ? 2 : 1);
+            const detail::WaitOutcome waited = detail::waitAny(activeWaits, left);
+            if (waited != detail::WaitOutcome::First && waited != detail::WaitOutcome::Timeout) {
                 close();
                 return;
             }
@@ -563,7 +597,7 @@ private:
     }
 
     detail::Channel& m_channel;
-    HANDLE m_parent = nullptr;
+    detail::IpcHandle m_parent = detail::kInvalidHandle;
     std::thread::id m_main;
     std::mutex m_mutex;
     std::condition_variable m_room;
@@ -838,7 +872,8 @@ void sighted(std::vector<std::unique_ptr<Sight>>& sights, Link& link, const deta
     const bool good = in.u32(engine) && in.u32(kind) && in.u32(look.width) && in.u32(look.height) && in.u64(handle) &&
                       in.u64(bytes) && in.text(look.params, kMostVisionParamBytes) && in.done();
     if (handle != 0) {
-        look.fresh = detail::ImageSection::open(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)), bytes);
+        const detail::IpcHandle mapping = link.channel().receiveHandle(detail::kInvalidHandle, handle);
+        look.fresh = detail::ImageSection::open(mapping, bytes);
     }
     if (!good || engine >= sights.size() || kind > static_cast<std::uint32_t>(VisionKind::Classify) ||
         (handle != 0 && look.fresh == nullptr)) {
@@ -1194,11 +1229,6 @@ private:
     std::jthread m_thread;
 };
 
-HANDLE handleOf(std::uint64_t value) noexcept
-{
-    return reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-}
-
 class MediaStreams
 {
 public:
@@ -1270,14 +1300,11 @@ private:
             return;
         }
         Link& link = m_link;
-        SourceHooks hooks{.wake = handleOf(wake),
+        const detail::IpcHandle wakeHandle = link.channel().receiveHandle(detail::kInvalidHandle, wake);
+        SourceHooks hooks{.wake = wakeHandle,
                           .made =
-                              [&link, id](MediaKind made, void* section, std::size_t capacity) {
-                                  detail::WireWriter out;
-                                  out.u32(static_cast<std::uint32_t>(made));
-                                  out.u64(capacity);
-                                  out.u64(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(section)));
-                                  link.send(detail::Kind::MediaRing, id, out.bytes());
+                              [&link, id](MediaKind made, std::intptr_t section, std::size_t capacity) {
+                                  link.sendMediaRing(id, made, section, capacity);
                               },
                           .ended = [this, id](const std::string& why) { ended(id, why); }};
         const std::shared_ptr<MediaStream> stream =
@@ -1306,8 +1333,11 @@ private:
             return;
         }
         start.audio = audio != 0;
+        const detail::IpcHandle framesHandle = m_link.channel().receiveHandle(detail::kInvalidHandle, frames);
+        const detail::IpcHandle soundsHandle = m_link.channel().receiveHandle(detail::kInvalidHandle, sounds);
+        const detail::IpcHandle wakeHandle = m_link.channel().receiveHandle(detail::kInvalidHandle, wake);
         const std::shared_ptr<detail::SinkBox> box =
-            detail::SinkBox::adopt(id, start, handleOf(frames), handleOf(sounds), handleOf(wake));
+            detail::SinkBox::adopt(id, start, framesHandle, soundsHandle, wakeHandle);
         if (box == nullptr) {
             ended(id, "the picture and the sound could not be shared with the extension's process");
             return;
@@ -1352,14 +1382,31 @@ public:
 
     void push(detail::Message message)
     {
+        Work work{.message = std::move(message), .mapping = detail::kInvalidHandle};
+        if (work.message.kind == detail::Kind::TapOpen) {
+            detail::WireReader in(work.message.payload);
+            std::uint32_t index = 0;
+            TapOpen info;
+            std::uint64_t handle = 0;
+            std::uint64_t bytes = 0;
+            if (in.u32(index) && in.text(info.device, kMostDeviceBytes) && in.u32(info.width) && in.u32(info.height) &&
+                in.u32(info.rotation) && in.u64(handle) && in.u64(bytes) && in.done()) {
+                work.mapping = m_link.channel().receiveHandle(detail::kInvalidHandle, handle);
+            }
+        }
         {
             const std::scoped_lock lock(m_mutex);
-            m_queue.push_back(std::move(message));
+            m_queue.push_back(std::move(work));
         }
         m_wake.notify_one();
     }
 
 private:
+    struct Work {
+        detail::Message message;
+        detail::IpcHandle mapping = detail::kInvalidHandle;
+    };
+
     struct Open {
         std::uint64_t local = 0;
         std::unique_ptr<detail::TapSection> section;
@@ -1368,17 +1415,21 @@ private:
     void run()
     {
         for (;;) {
-            detail::Message message;
+            Work work;
             {
                 std::unique_lock lock(m_mutex);
                 m_wake.wait(lock, [this] { return m_stopping || !m_queue.empty(); });
                 if (m_stopping) {
+                    for (Work& queued : m_queue) {
+                        detail::closeHandle(queued.mapping);
+                    }
+                    m_queue.clear();
                     break;
                 }
-                message = std::move(m_queue.front());
+                work = std::move(m_queue.front());
                 m_queue.pop_front();
             }
-            serve(message);
+            serve(work);
         }
         for (const auto& [id, entry] : m_open) {
             m_module.closeTap(entry.local);
@@ -1386,10 +1437,11 @@ private:
         m_open.clear();
     }
 
-    void serve(const detail::Message& message)
+    void serve(Work& work)
     {
+        const detail::Message& message = work.message;
         if (message.kind == detail::Kind::TapOpen) {
-            begin(message);
+            begin(message, work.mapping);
             return;
         }
         const auto found = m_open.find(message.id);
@@ -1408,7 +1460,7 @@ private:
         }
     }
 
-    void begin(const detail::Message& message)
+    void begin(const detail::Message& message, detail::IpcHandle& mapping)
     {
         detail::WireReader in(message.payload);
         std::uint32_t index = 0;
@@ -1417,9 +1469,13 @@ private:
         std::uint64_t bytes = 0;
         const bool good = in.u32(index) && in.text(info.device, kMostDeviceBytes) && in.u32(info.width) &&
                           in.u32(info.height) && in.u32(info.rotation) && in.u64(handle) && in.u64(bytes) && in.done();
+        const detail::IpcHandle taken = std::exchange(mapping, detail::kInvalidHandle);
         std::unique_ptr<detail::TapSection> section =
-            good ? detail::TapSection::open(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)), bytes)
-                 : nullptr;
+            good ? detail::TapSection::open(taken, bytes) : nullptr;
+        if (!good) {
+            detail::IpcHandle toClose = taken;
+            detail::closeHandle(toClose);
+        }
         const std::uint64_t id = message.id;
         if (section == nullptr) {
             fail(id, "the picture for the frame tap could not be shared");
@@ -1461,7 +1517,7 @@ private:
     Link& m_link;
     std::mutex m_mutex;
     std::condition_variable m_wake;
-    std::deque<detail::Message> m_queue;
+    std::deque<Work> m_queue;
     bool m_stopping = false;
     std::map<std::uint64_t, Open> m_open;
     std::jthread m_thread;
@@ -1684,41 +1740,40 @@ bool instanced(Module& module, Link& link, std::map<std::uint64_t, std::uint64_t
 
 }
 
-int serve(int argc, wchar_t** argv)
+int serve(std::span<const std::string> args)
 {
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    std::wstring_view handles;
-    DWORD parentId = 0;
+    detail::prepareServerProcess();
+    std::string_view handles;
+    std::uint64_t parentId = 0;
     std::filesystem::path crashes;
     std::filesystem::path log;
     bool restricted = false;
-    for (int index = 1; index + 1 < argc; index += 2) {
-        const std::wstring_view name(argv[index]);
-        if (name == L"--channel") {
-            handles = argv[index + 1];
-        } else if (name == L"--parent") {
-            parentId = static_cast<DWORD>(std::wcstoul(argv[index + 1], nullptr, 10));
-        } else if (name == L"--crashes") {
-            crashes = argv[index + 1];
-        } else if (name == L"--log") {
-            log = argv[index + 1];
-        } else if (name == L"--sandbox") {
-            restricted = std::wstring_view(argv[index + 1]) == L"restricted";
+    for (std::size_t index = 1; index + 1 < args.size(); index += 2) {
+        const std::string_view name(args[index]);
+        if (name == "--channel") {
+            handles = args[index + 1];
+        } else if (name == "--parent") {
+            parentId = std::strtoull(args[index + 1].c_str(), nullptr, 10);
+        } else if (name == "--crashes") {
+            crashes = pathOf(args[index + 1]);
+        } else if (name == "--log") {
+            log = pathOf(args[index + 1]);
+        } else if (name == "--sandbox") {
+            restricted = args[index + 1] == "restricted";
         }
     }
     std::optional<detail::Channel> channel = detail::Channel::open(handles);
     if (!channel) {
         return kUsage;
     }
-    const HANDLE parent = parentId != 0 ? OpenProcess(SYNCHRONIZE, FALSE, parentId) : nullptr;
+    detail::ParentWatch parent = parentId != 0 ? detail::ParentWatch::open(parentId) : detail::ParentWatch{};
     detail::Message first;
     for (;;) {
         const detail::ReadResult read = channel->toHost().read(first);
         if (read == detail::ReadResult::Read) {
             break;
         }
-        if (read == detail::ReadResult::Broken ||
-            WaitForSingleObject(channel->toHostEvent(), kStartWaitMs) != WAIT_OBJECT_0) {
+        if (read == detail::ReadResult::Broken || !detail::waitWakeEvent(channel->toHostEvent(), kStartWaitMs)) {
             return read == detail::ReadResult::Broken ? kBroken : kNoStart;
         }
     }
@@ -1726,7 +1781,7 @@ int serve(int argc, wchar_t** argv)
     if (!start) {
         return kBroken;
     }
-    Link link(*channel, parent);
+    Link link(*channel, parent.waitHandle());
     if (!crashes.empty() && !platform::installCrashHandler(crashes, log)) {
         link.log(GS_EXT_LOG_WARNING, "a crash report cannot be written to the folder this extension was given");
     }
@@ -1776,9 +1831,13 @@ int serve(int argc, wchar_t** argv)
                     break;
                 }
                 if (read == detail::ReadResult::Empty) {
-                    const HANDLE waits[] = {channel->toHostEvent(), parent};
-                    const DWORD waited = WaitForMultipleObjects(parent != nullptr ? 2 : 1, waits, FALSE, INFINITE);
-                    running = waited == WAIT_OBJECT_0;
+                    const std::array<detail::WaitTarget, 2> waits{
+                        detail::WaitTarget{channel->toHostEvent(), true},
+                        detail::WaitTarget{parent.waitHandle(), false},
+                    };
+                    const std::span<const detail::WaitTarget> activeWaits(waits.data(), parent.valid() ? 2 : 1);
+                    const detail::WaitOutcome waited = detail::waitAny(activeWaits, std::nullopt);
+                    running = waited == detail::WaitOutcome::First;
                     continue;
                 }
             }
@@ -1863,9 +1922,6 @@ int serve(int argc, wchar_t** argv)
         }
     }
     module.reset();
-    if (parent != nullptr) {
-        CloseHandle(parent);
-    }
     return status;
 }
 

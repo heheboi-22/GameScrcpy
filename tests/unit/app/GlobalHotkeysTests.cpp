@@ -1,3 +1,4 @@
+#if defined(_WIN32)
 #include "GlobalHotkeys.h"
 
 #include "AppSettings.h"
@@ -461,3 +462,5 @@ TEST_CASE("R12: one key press reaches the command once, and a hotkey id this pro
     CHECK(callsFor(host, QStringLiteral("keymap")) == 2);
     hotkeys.setGlobal(QStringLiteral("device.keymap"), false);
 }
+
+#endif

@@ -8,8 +8,10 @@
 
 #include <doctest/doctest.h>
 
+#if defined(_WIN32)
 #include <d3d11.h>
 #include <wrl/client.h>
+#endif
 
 #include <cstddef>
 #include <cstdlib>
@@ -21,16 +23,23 @@
 
 namespace {
 
+#if defined(_WIN32)
 using Microsoft::WRL::ComPtr;
+#endif
 
 bool continuousIntegration()
 {
+#if defined(_WIN32)
     char* value = nullptr;
     std::size_t size = 0;
     _dupenv_s(&value, &size, "CI");
     const bool set = value != nullptr && value[0] != '\0';
     std::free(value);
     return set;
+#else
+    const char* value = std::getenv("CI");
+    return value != nullptr && value[0] != '\0';
+#endif
 }
 
 void requireOrReport(bool present, const std::string& what)
@@ -70,6 +79,7 @@ bool mjpegDecoder()
 
 bool videoProcessor()
 {
+#if defined(_WIN32)
     ComPtr<ID3D11Device> device;
     D3D_FEATURE_LEVEL reached = D3D_FEATURE_LEVEL_11_0;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
@@ -89,6 +99,9 @@ bool videoProcessor()
     }
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     return SUCCEEDED(video->CreateVideoProcessorEnumerator(&desc, &enumerator)) && enumerator != nullptr;
+#else
+    return false;
+#endif
 }
 
 }

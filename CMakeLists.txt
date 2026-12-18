@@ -7,8 +7,8 @@ project(GameScrcpy
     LANGUAGES C CXX
 )
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    message(FATAL_ERROR "GameScrcpy v2 targets Windows 10/11 only for now (ADR-0010).")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "GameScrcpy v2 targets Windows 10/11 and Linux only (CMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}).")
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")

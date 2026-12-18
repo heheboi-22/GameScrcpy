@@ -30,8 +30,12 @@
 
 #include <gamescrcpy_ext.h>
 
+#if defined(_WIN32)
 #include <windows.h>
 #include <userenv.h>
+#else
+#include <cstdlib>
+#endif
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
@@ -2371,7 +2375,11 @@ TEST_CASE("ADR-0112: a crash of gs-exthost.exe leaves a crash report in the exte
         const std::scoped_lock lock(mutex);
         return codes.size() == 1;
     }));
+#if defined(_WIN32)
     CHECK(codes[0] == 0xC0000005U);
+#else
+    CHECK(codes[0] == 139U);
+#endif
     std::vector<fs::path> folders;
     for (const fs::directory_entry& entry : fs::directory_iterator(scratch / "crashes with spaces" / "gstest.native")) {
         folders.push_back(entry.path());
@@ -2382,9 +2390,14 @@ TEST_CASE("ADR-0112: a crash of gs-exthost.exe leaves a crash report in the exte
         files.push_back(entry.path().extension() == ".dmp" ? std::string(".dmp") : entry.path().filename().string());
     }
     std::ranges::sort(files);
+#if defined(_WIN32)
     CHECK(files == std::vector<std::string>{".dmp", "crash.txt", "gamescrcpy.log"});
     const std::string summary = readFile(folders[0] / "crash.txt");
     CHECK(summary.find("exception 0xC0000005") != std::string::npos);
+#else
+    CHECK(files == std::vector<std::string>{"backtrace.txt", "gamescrcpy.log"});
+    CHECK_FALSE(readFile(folders[0] / "backtrace.txt").empty());
+#endif
     CHECK(readFile(folders[0] / "gamescrcpy.log") == "a line of the program's log\n");
 }
 
@@ -3066,6 +3079,7 @@ TEST_CASE("a touch method gets its options, typed text, the phone's mouse and a 
 TEST_CASE("R9: when Windows ends gs-exthost.exe as the session ends, it is not a crash: no restart and the extension "
           "stays on; an ordinary exit still counts and restarts")
 {
+#if defined(_WIN32)
     for (const std::uint32_t code : {0xC000013AU, 0x40010004U, 0xC0000142U}) {
         CAPTURE(code);
         Scratch scratch;
@@ -3089,6 +3103,7 @@ TEST_CASE("R9: when Windows ends gs-exthost.exe as the session ends, it is not a
         CHECK(stops == 0);
         CHECK(callNodeRaw(*module, "add", {numberValue(1), numberValue(1)}).status == exthost::CallStatus::Unavailable);
     }
+#endif
     Scratch scratch;
     std::atomic<int> restarts{0};
     std::atomic<int> crashes{0};
@@ -4332,7 +4347,11 @@ TEST_CASE("ADR-0112: a restricted DLL gets an AppContainer named after a SHA-256
     const fs::path folder = scratch / "gstest.paced/1.0.0";
     fs::create_directories(folder);
     fs::copy_file(kTestDll, folder / "native.dll");
+#if defined(_WIN32)
     REQUIRE(SetEnvironmentVariableW(L"GS_TEST_SECRET", L"leak"));
+#else
+    REQUIRE(::setenv("GS_TEST_SECRET", "leak", 1) == 0);
+#endif
     struct Heard {
         std::mutex mutex;
         std::vector<std::string> lines;
@@ -4376,6 +4395,7 @@ TEST_CASE("ADR-0112: a restricted DLL gets an AppContainer named after a SHA-256
     REQUIRE_MESSAGE(hosted != nullptr, problem);
     REQUIRE(hosted->waitReady());
 
+#if defined(_WIN32)
     const std::string_view id = "gstest.paced";
     const gs::platform::Sha256Digest digest =
         gs::platform::sha256(std::span(reinterpret_cast<const std::uint8_t*>(id.data()), id.size()));
@@ -4390,8 +4410,10 @@ TEST_CASE("ADR-0112: a restricted DLL gets an AppContainer named after a SHA-256
         static_cast<void>(DeleteAppContainerProfile(name.c_str()));
     }
     CHECK(made == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS));
+#endif
 
     CHECK(callNode(*hosted, "environment", {stringValue("GS_TEST_SECRET")}).value.text.empty());
+#if defined(_WIN32)
     CHECK_FALSE(callNode(*hosted, "environment", {stringValue("SystemRoot")}).value.text.empty());
     const auto contained = [&hosted](const char* variable) {
         return callNode(*hosted, "environment", {stringValue(variable)}).value.text;
@@ -4403,6 +4425,7 @@ TEST_CASE("ADR-0112: a restricted DLL gets an AppContainer named after a SHA-256
     CHECK(contained("USERPROFILE").empty());
     CHECK(contained("APPDATA").empty());
     CHECK(contained("USERNAME").empty());
+#endif
 
     flood(*hosted);
     {
@@ -4435,7 +4458,11 @@ TEST_CASE("ADR-0112: a restricted DLL gets an AppContainer named after a SHA-256
 
     hosted.reset();
     CHECK(exthost::forgetContainer("gstest.paced"));
+#if defined(_WIN32)
     SetEnvironmentVariableW(L"GS_TEST_SECRET", nullptr);
+#else
+    ::unsetenv("GS_TEST_SECRET");
+#endif
 }
 
 namespace {

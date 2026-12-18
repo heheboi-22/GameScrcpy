@@ -2,6 +2,7 @@
 
 #include "gs/capture/CaptureSource.h"
 
+#include <gs/media/GpuHandle.h>
 #include <gs/media/VideoDecoder.h>
 
 #include <chrono>
@@ -12,8 +13,6 @@
 #include <optional>
 #include <span>
 #include <string>
-
-struct ID3D11Device;
 
 namespace gs::capture {
 
@@ -52,7 +51,7 @@ class FrameBuilder
 public:
     using Deliver = std::function<void(media::VideoFrame frame)>;
 
-    FrameBuilder(ID3D11Device* device, Deliver deliver);
+    FrameBuilder(media::NativeGpuDevice device, Deliver deliver);
     ~FrameBuilder();
     FrameBuilder(const FrameBuilder&) = delete;
     FrameBuilder& operator=(const FrameBuilder&) = delete;

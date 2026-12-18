@@ -1692,7 +1692,7 @@ bool NativeExtensions::loaded(std::string_view id) const
     });
 }
 
-bool NativeExtensions::shareFile(std::string_view extension, const std::filesystem::path& file,
+bool NativeExtensions::shareFile(std::string_view extension, std::filesystem::path& file,
                                  std::string& problem) const
 {
     for (const std::shared_ptr<Entry>& entry : entries()) {

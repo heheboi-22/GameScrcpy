@@ -1,8 +1,7 @@
 #pragma once
 
+#include "OsIpc.h"
 #include "gs/exthost/Module.h"
-
-#include <windows.h>
 
 #include <array>
 #include <atomic>
@@ -42,9 +41,9 @@ public:
     TapSection& operator=(const TapSection&) = delete;
 
     [[nodiscard]] static std::unique_ptr<TapSection> create(std::uint32_t width, std::uint32_t height);
-    [[nodiscard]] static std::unique_ptr<TapSection> open(HANDLE mapping, std::uint64_t bytes);
+    [[nodiscard]] static std::unique_ptr<TapSection> open(IpcHandle mapping, std::uint64_t bytes);
 
-    [[nodiscard]] HANDLE mapping() const noexcept { return m_mapping; }
+    [[nodiscard]] IpcHandle mapping() const noexcept { return m_mapping; }
     [[nodiscard]] std::uint64_t bytes() const noexcept { return m_bytes; }
 
     [[nodiscard]] bool put(const TapFrame& frame);
@@ -56,7 +55,7 @@ private:
     [[nodiscard]] TapLayout& layout() const noexcept;
     [[nodiscard]] std::uint8_t* slotData(std::size_t slot) const noexcept;
 
-    HANDLE m_mapping = nullptr;
+    IpcHandle m_mapping = kInvalidHandle;
     void* m_view = nullptr;
     std::uint64_t m_bytes = 0;
     std::uint64_t m_slotBytes = 0;

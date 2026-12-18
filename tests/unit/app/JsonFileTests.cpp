@@ -3,7 +3,9 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -145,6 +147,7 @@ TEST_CASE("saved settings are read back, into a directory made for them")
     CHECK(reopened.loadDiagnostics().empty());
 }
 
+#if defined(_WIN32)
 TEST_CASE("an unreadable settings file is set aside and the defaults are used")
 {
     const TemporaryDirectory directory;
@@ -326,3 +329,4 @@ TEST_CASE("R10: a file from a newer GameScrcpy says why nothing is saved, and tr
     }
     CHECK(load<Settings>(readFile(path)).document.appearance.theme == ThemeMode::Light);
 }
+#endif

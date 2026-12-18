@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <limits>
 
@@ -35,6 +37,7 @@ TEST_CASE("ADR-0069: a locked view pins the cursor to one pixel at a share of th
     CHECK_FALSE(pinnedArea(client, std::numeric_limits<double>::quiet_NaN(), 0.5).has_value());
 }
 
+#ifdef _WIN32
 TEST_CASE("R12: the clip is only the wanted pixel, so one the system cleared or another program took is seen as gone")
 {
     const RECT wanted{120, 240, 121, 241};
@@ -49,3 +52,4 @@ TEST_CASE("R12: the clip is only the wanted pixel, so one the system cleared or 
     releaseCursorClip();
     CHECK_FALSE(clipMatches(wantedArea));
 }
+#endif

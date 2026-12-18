@@ -1,10 +1,12 @@
 qt_add_executable(GameScrcpy WIN32
-    GameScrcpy.manifest
     main.cpp
 )
-set(GS_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/GameScrcpy.ico")
-configure_file(GameScrcpy.rc.in "${CMAKE_CURRENT_BINARY_DIR}/GameScrcpy.rc" @ONLY)
-target_sources(GameScrcpy PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GameScrcpy.rc")
+if(WIN32)
+    target_sources(GameScrcpy PRIVATE GameScrcpy.manifest)
+    set(GS_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/GameScrcpy.ico")
+    configure_file(GameScrcpy.rc.in "${CMAKE_CURRENT_BINARY_DIR}/GameScrcpy.rc" @ONLY)
+    target_sources(GameScrcpy PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GameScrcpy.rc")
+endif()
 set_source_files_properties(qml/DialogFolders.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/PhoneSettings.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/MirrorRequests.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -251,7 +253,6 @@ qt_add_qml_module(GameScrcpy
         AutoMirror.h
         CaptureCards.cpp
         CaptureCards.h
-        CaptureDemo.cpp
         CaptureDemo.h
         CaptureFeed.cpp
         CaptureFeed.h
@@ -274,6 +275,7 @@ qt_add_qml_module(GameScrcpy
         CompanionInput.h
         CompanionLan.cpp
         CompanionLan.h
+        CompanionLanPlatform.h
         CompanionLink.cpp
         CompanionLink.h
         CompanionShots.cpp
@@ -339,6 +341,7 @@ qt_add_qml_module(GameScrcpy
         ExtensionHost.h
         ExtensionLinks.cpp
         ExtensionLinks.h
+        ExtensionLinksPlatform.h
         ExtensionUpdates.cpp
         ExtensionUpdates.h
         ExtensionLogic.cpp
@@ -370,6 +373,7 @@ qt_add_qml_module(GameScrcpy
         GamepadPassthrough.h
         GlobalHotkeys.cpp
         GlobalHotkeys.h
+        GlobalHotkeysPlatform.h
         GlobalSearch.cpp
         GlobalSearch.h
         GridCells.cpp
@@ -435,6 +439,7 @@ qt_add_qml_module(GameScrcpy
         McpGuides.h
         McpServer.cpp
         McpServer.h
+        McpServerPlatform.h
         McpStarters.cpp
         McpStarters.h
         McpTools.cpp
@@ -454,13 +459,13 @@ qt_add_qml_module(GameScrcpy
         MirrorWindow.h
         NativeEvents.cpp
         NativeEvents.h
+        NativeWindowEvents.h
         NativeExtensions.cpp
         NativeExtensions.h
         NativeJobs.cpp
         NativeJobs.h
         NearbyPhones.cpp
         NearbyPhones.h
-        NearbyWindows.cpp
         NearbyWindows.h
         NetAccess.cpp
         NetAccess.h
@@ -619,7 +624,6 @@ qt_add_qml_module(GameScrcpy
         BlueprintImports.cpp
         BlueprintImports.h
         BlueprintModelDebug.cpp
-        AmsiScan.cpp
         AmsiScan.h
         ExtensionContent.h
         ExtensionExport.cpp
@@ -628,6 +632,31 @@ qt_add_qml_module(GameScrcpy
         Converters.h
 )
 gs_quiet_qmlcachegen_warnings(GameScrcpy)
+
+target_include_directories(GameScrcpy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if(WIN32)
+    target_sources(GameScrcpy PRIVATE
+        windows/AmsiScan.cpp
+        windows/CaptureDemo.cpp
+        windows/CompanionLanPlatform.cpp
+        windows/ExtensionLinksPlatform.cpp
+        windows/GlobalHotkeysPlatform.cpp
+        windows/McpServerPlatform.cpp
+        windows/NativeWindowEvents.cpp
+        windows/NearbyWindows.cpp
+    )
+elseif(UNIX AND NOT APPLE)
+    target_sources(GameScrcpy PRIVATE
+        linux/AmsiScan.cpp
+        linux/CaptureDemo.cpp
+        linux/CompanionLanPlatform.cpp
+        linux/ExtensionLinksPlatform.cpp
+        linux/GlobalHotkeysPlatform.cpp
+        linux/McpServerPlatform.cpp
+        linux/NativeWindowEvents.cpp
+        linux/NearbyWindows.cpp
+    )
+endif()
 
 add_library(gs_profile_templates OBJECT)
 qt_add_resources(gs_profile_templates "profile_templates"
@@ -722,10 +751,14 @@ target_link_libraries(GameScrcpy PRIVATE
     Qt6::Quick
     gs::codedebug
     gs::bp
-    ws2_32
-    iphlpapi
-    dnsapi
 )
+if(WIN32)
+    target_link_libraries(GameScrcpy PRIVATE
+        ws2_32
+        iphlpapi
+        dnsapi
+    )
+endif()
 target_compile_definitions(GameScrcpy PRIVATE GS_BUILD_CONFIG="$<CONFIG>")
 gs_apply_compiler_policy(GameScrcpy)
 
@@ -739,7 +772,7 @@ qt_add_translations(GameScrcpy
 )
 
 option(GS_DEPLOY_QT_ON_BUILD "Copy the Qt runtime next to GameScrcpy.exe after each build" ON)
-if(GS_DEPLOY_QT_ON_BUILD)
+if(WIN32 AND GS_DEPLOY_QT_ON_BUILD)
     find_program(GS_WINDEPLOYQT windeployqt
         HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}"
         NO_DEFAULT_PATH

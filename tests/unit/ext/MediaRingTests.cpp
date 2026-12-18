@@ -25,7 +25,7 @@ std::size_t blocksThatFit() noexcept
 
 TEST_CASE("R11: sound that does not fit in the ring is counted, and the first drop is said once (ADR-0112)")
 {
-    const std::shared_ptr<StreamBox> box = std::make_shared<StreamBox>(7, nullptr, StreamBox::Hooks{});
+    const std::shared_ptr<StreamBox> box = std::make_shared<StreamBox>(7, kInvalidHandle, StreamBox::Hooks{});
     std::vector<float> samples(kBlockFrames * 2, 0.25F);
     const SoundView block{.format = SampleFormat::F32,
                           .channels = 2,

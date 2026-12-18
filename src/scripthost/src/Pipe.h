@@ -2,8 +2,7 @@
 
 #include "Wire.h"
 
-#include <windows.h>
-
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -12,10 +11,13 @@
 
 namespace gs::scripthost::detail {
 
+using PipeHandle = std::intptr_t;
+inline constexpr PipeHandle kInvalidPipe = -1;
+
 class PipeWriter
 {
 public:
-    explicit PipeWriter(HANDLE handle) noexcept;
+    explicit PipeWriter(PipeHandle handle) noexcept;
     ~PipeWriter();
     PipeWriter(const PipeWriter&) = delete;
     PipeWriter& operator=(const PipeWriter&) = delete;
@@ -24,14 +26,14 @@ public:
 
 private:
     std::mutex m_mutex;
-    HANDLE m_handle = nullptr;
+    PipeHandle m_handle = kInvalidPipe;
     bool m_broken = false;
 };
 
 class PipeReader
 {
 public:
-    explicit PipeReader(HANDLE handle) noexcept;
+    explicit PipeReader(PipeHandle handle) noexcept;
     ~PipeReader();
     PipeReader(const PipeReader&) = delete;
     PipeReader& operator=(const PipeReader&) = delete;
@@ -39,13 +41,13 @@ public:
     [[nodiscard]] std::optional<Frame> next();
 
 private:
-    HANDLE m_handle = nullptr;
+    PipeHandle m_handle = kInvalidPipe;
     std::string m_buffer;
     std::size_t m_at = 0;
     std::vector<char> m_chunk;
 };
 
-[[nodiscard]] std::wstring handleText(HANDLE first, HANDLE second);
-[[nodiscard]] bool handlesOf(std::wstring_view text, HANDLE& first, HANDLE& second);
+[[nodiscard]] std::string handleText(PipeHandle first, PipeHandle second);
+[[nodiscard]] bool handlesOf(std::string_view text, PipeHandle& first, PipeHandle& second);
 
 }

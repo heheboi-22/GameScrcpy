@@ -1,9 +1,11 @@
+#include "CliEntry.h"
 #include "DeviceTools.h"
 #include "ExtCommands.h"
 #include "KeyTools.h"
 #include "McpRelay.h"
 #include "ScriptProject.h"
 #include "ScriptTools.h"
+#include "ShaderCompile.h"
 
 #include <gs/base/BuildInfo.h>
 #include <gs/base/Reaper.h>
@@ -19,14 +21,10 @@
 #include <gs/input/Profile.h>
 #include <gs/input/ProfilePatch.h>
 #include <gs/platform/AtomicFile.h>
+#include <gs/platform/Process.h>
 #include <gs/script/ApiFiles.h>
 
 #include <nlohmann/json.hpp>
-
-#include <windows.h>
-
-#include <d3dcompiler.h>
-#include <wrl/client.h>
 
 #include <algorithm>
 #include <chrono>
@@ -57,7 +55,6 @@ namespace {
 namespace fs = std::filesystem;
 namespace ext = gs::ext;
 using Json = nlohmann::ordered_json;
-using Microsoft::WRL::ComPtr;
 using Reader = std::function<std::optional<std::string>(std::string_view path, std::uint64_t maxBytes)>;
 
 constexpr int kSuccess = 0;
@@ -283,15 +280,8 @@ std::string trimmed(std::string text)
 
 Compilation compileOnce(const std::string& shader, const std::string& file, const std::string& entry)
 {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> errors;
-    if (SUCCEEDED(D3DCompile(shader.data(), shader.size(), file.c_str(), nullptr, nullptr, entry.c_str(), "ps_5_0",
-                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-        return {Outcome::Compiled, {}};
-    }
-    return {Outcome::Failed,
-            errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize())
-                   : std::string("the shader did not compile")};
+    const gs::cli::ShaderCompileResult result = gs::cli::compileFilterShader(shader, file, entry);
+    return {result.ok ? Outcome::Compiled : Outcome::Failed, result.errors};
 }
 
 Compilation compile(Compiler& compiler, std::string shader, std::string file, std::string entry)
@@ -845,7 +835,9 @@ bool wantsJson(int argc, wchar_t** argv)
 
 }
 
-int wmain(int argc, wchar_t** argv)
+namespace gs::cli {
+
+int runCliMain(int argc, wchar_t** argv)
 {
     std::ostringstream out;
     std::ostringstream err;
@@ -876,8 +868,10 @@ int wmain(int argc, wchar_t** argv)
             }
             text += " after the time allowed for it; a compile cannot be stopped, so gs ends without it\n";
             gs::cli::writeTo(gs::cli::Stream::Error, text);
-            TerminateProcess(GetCurrentProcess(), static_cast<UINT>(result));
+            gs::platform::terminateCurrentProcess(result);
         }
     }
     return result;
+}
+
 }

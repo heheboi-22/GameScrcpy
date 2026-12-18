@@ -2,6 +2,7 @@
 
 #include "gs/capture/CropDetector.h"
 
+#include <gs/media/GpuHandle.h>
 #include <gs/media/VideoDecoder.h>
 #include <gs/protocol/Codec.h>
 
@@ -11,8 +12,6 @@
 #include <span>
 #include <string>
 #include <vector>
-
-struct ID3D11Device;
 
 namespace gs::capture {
 
@@ -25,7 +24,7 @@ public:
     using Output = std::function<void(const protocol::MediaPacket& packet)>;
     using Failure = std::function<void(std::string reason)>;
 
-    VideoEncoder(ID3D11Device* device, Output output, Failure failure = {});
+    VideoEncoder(media::NativeGpuDevice device, Output output, Failure failure = {});
     ~VideoEncoder();
     VideoEncoder(const VideoEncoder&) = delete;
     VideoEncoder& operator=(const VideoEncoder&) = delete;

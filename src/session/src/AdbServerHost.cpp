@@ -7,6 +7,7 @@
 #include "gs/adb/ShellProtocol.h"
 #include "gs/base/Log.h"
 #include "gs/platform/Crypto.h"
+#include "gs/platform/Process.h"
 #include "gs/platform/Thread.h"
 #include "gs/protocol/Constants.h"
 
@@ -24,7 +25,6 @@
 #include <thread>
 #include <utility>
 
-#include <windows.h>
 
 namespace gs::session {
 
@@ -204,22 +204,13 @@ ServerPackage::ServerPackage(std::vector<std::uint8_t> bytes, std::filesystem::p
 
 namespace {
 
-std::optional<int> environmentNumber(const wchar_t* name, int minimum, int maximum)
+std::optional<int> environmentNumber(std::string_view name, int minimum, int maximum)
 {
-    std::array<wchar_t, 16> text{};
-    const DWORD length = ::GetEnvironmentVariableW(name, text.data(), static_cast<DWORD>(text.size()));
-    if (length == 0 || length >= text.size()) {
+    const std::optional<std::string> raw = platform::environmentVariable(name);
+    if (!raw || raw->empty()) {
         return std::nullopt;
     }
-    std::string narrow;
-    narrow.reserve(length);
-    for (DWORD i = 0; i < length; ++i) {
-        if (text[i] > 0x7F) {
-            return std::nullopt;
-        }
-        narrow.push_back(static_cast<char>(text[i]));
-    }
-    const std::optional<int> value = parseNumber<int>(narrow);
+    const std::optional<int> value = parseNumber<int>(*raw);
     if (!value || *value < minimum || *value > maximum) {
         return std::nullopt;
     }
@@ -228,13 +219,13 @@ std::optional<int> environmentNumber(const wchar_t* name, int minimum, int maxim
 
 std::string touchLeadArgument()
 {
-    const std::optional<int> lead = environmentNumber(L"GS_TOUCH_LEAD_MS", 0, 8);
+    const std::optional<int> lead = environmentNumber("GS_TOUCH_LEAD_MS", 0, 8);
     return lead ? std::format(" touchLead={}", *lead) : std::string{};
 }
 
 std::string blockInputArgument()
 {
-    const std::optional<int> block = environmentNumber(L"GS_BLOCK_INPUT", 0, 1);
+    const std::optional<int> block = environmentNumber("GS_BLOCK_INPUT", 0, 1);
     return block ? std::format(" blockInput={}", *block) : std::string{};
 }
 

@@ -153,6 +153,8 @@ def collect(third_party: Path, extras: Path, qt_version: str, msvc_version: str,
     versions = {"Qt": qt_version, "Microsoft Visual C++ runtime": msvc_version,
                 PLATFORM_TOOLS: pinned_version(platform_tools)}
     for extra in EXTRAS:
+        if extra.name == "Microsoft Visual C++ runtime" and not msvc_version:
+            continue
         path = extras / extra.file
         if not path.is_file():
             raise LicenseError(f"{extra.name}: license file missing: {path}")
@@ -169,6 +171,10 @@ def collect(third_party: Path, extras: Path, qt_version: str, msvc_version: str,
 
 
 def toolset_of(msvc_version: str) -> str:
+    if not msvc_version:
+        return ""
+    if not msvc_version.isdigit():
+        return msvc_version
     number = int(msvc_version)
     return f"14.{number - 1900}" if number >= 1900 else msvc_version
 
@@ -200,7 +206,7 @@ def main() -> int:
     parser.add_argument("--third-party", type=Path, required=True)
     parser.add_argument("--extras", type=Path, required=True)
     parser.add_argument("--qt-version", required=True)
-    parser.add_argument("--msvc-version", required=True)
+    parser.add_argument("--msvc-version", default="")
     parser.add_argument("--platform-tools", type=Path, required=True)
     parser.add_argument("--json", type=Path, required=True)
     parser.add_argument("--folder", type=Path, required=True)

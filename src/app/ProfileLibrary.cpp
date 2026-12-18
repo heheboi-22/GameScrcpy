@@ -1973,8 +1973,13 @@ QString ProfileLibrary::freeId(const QString& base, const QStringList& reserved)
 {
     const QString stem = base.isEmpty() ? QStringLiteral("profile") : base;
     const auto taken = [&](const QString& id) {
-        return QFileInfo::exists(pathText(m_directory / toPath(id + QStringLiteral(".json")))) ||
-               QFileInfo::exists(pathText(m_directory / toPath(id))) || reserved.contains(id, Qt::CaseInsensitive);
+        if (QFileInfo::exists(pathText(m_directory / toPath(id + QStringLiteral(".json")))) ||
+            QFileInfo::exists(pathText(m_directory / toPath(id))) || reserved.contains(id, Qt::CaseInsensitive)) {
+            return true;
+        }
+        return std::ranges::any_of(m_entries, [&id](const ProfileEntry& entry) {
+            return QString::compare(entry.id, id, Qt::CaseInsensitive) == 0;
+        });
     };
     if (!taken(stem)) {
         return stem;

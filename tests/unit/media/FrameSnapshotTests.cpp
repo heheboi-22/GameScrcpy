@@ -9,8 +9,10 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#ifdef _WIN32
 #include <d3d11.h>
 #include <wrl/client.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -33,7 +35,9 @@ using gs::media::LumaSnapshot;
 using gs::media::SnapshotCounters;
 using gs::media::VideoDecoder;
 using gs::media::VideoFrame;
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace {
 
@@ -117,7 +121,7 @@ struct Decoded {
     bool hardware = false;
 };
 
-Decoded snapshotsOf(const char* recordingName, ID3D11Device* device, bool color = false)
+Decoded snapshotsOf(const char* recordingName, gs::media::NativeGpuDevice device, bool color = false)
 {
     const auto recording = readRecording(recordingName);
     FrameSnapshots snapshots(device);
@@ -242,6 +246,7 @@ TEST_CASE("frame snapshots: a color request copies the chroma and the matrix too
     }
 }
 
+#ifdef _WIN32
 TEST_CASE("frame snapshots: GPU pictures bring the same chroma back as software decoding (VIS-004)")
 {
     ComPtr<ID3D11Device> device;
@@ -275,6 +280,7 @@ TEST_CASE("frame snapshots: GPU pictures bring the same chroma back as software 
               == media::rgbOf(*same->second, 0, 0, snapshot->width, snapshot->height));
     }
 }
+#endif
 
 TEST_CASE("frame snapshots: nothing is copied until one is asked for, then the next frame's luma, packed")
 {
@@ -510,6 +516,7 @@ TEST_CASE("frame snapshots: one snapshot serves several template searches withou
     CHECK(snapshots.counters().made == 1);
 }
 
+#ifdef _WIN32
 TEST_CASE("frame snapshots: GPU pictures come back through the staging ring without waiting, as in software")
 {
     ComPtr<ID3D11Device> device;
@@ -560,3 +567,4 @@ TEST_CASE("frame snapshots: GPU pictures come back through the staging ring with
         CHECK(slowest < 16.0);
     }
 }
+#endif

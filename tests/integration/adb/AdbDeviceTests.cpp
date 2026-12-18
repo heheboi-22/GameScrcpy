@@ -16,10 +16,18 @@
 #include "gs/adb/ServerLauncher.h"
 #include "gs/platform/Crypto.h"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <tlhelp32.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -29,10 +37,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -51,12 +61,26 @@ const std::filesystem::path kMissingAdb = "Z:/nonexistent/adb.exe";
 
 std::string environment(const char* name)
 {
+#ifdef _WIN32
     char* value = nullptr;
     std::size_t size = 0;
     _dupenv_s(&value, &size, name);
     std::string text = value != nullptr ? value : "";
     std::free(value);
     return text;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? value : "";
+#endif
+}
+
+std::uint32_t currentPid()
+{
+#ifdef _WIN32
+    return static_cast<std::uint32_t>(GetCurrentProcessId());
+#else
+    return static_cast<std::uint32_t>(getpid());
+#endif
 }
 
 double millisecondsSince(Clock::time_point start)
@@ -85,8 +109,9 @@ std::vector<std::string> lines(std::string_view text)
     return result;
 }
 
-DWORD listenerProcess(std::uint16_t port)
+std::uint32_t listenerProcess(std::uint16_t port)
 {
+#ifdef _WIN32
     ULONG size = 0;
     GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
     std::vector<std::uint8_t> buffer(size);
@@ -100,10 +125,61 @@ DWORD listenerProcess(std::uint16_t port)
         }
     }
     return 0;
+#else
+    const auto findInode = [port](const char* tablePath) -> std::string {
+        std::ifstream in(tablePath);
+        std::string line;
+        std::getline(in, line);
+        while (std::getline(in, line)) {
+            std::istringstream row(line);
+            std::string sl, local, rem, state, txrx, trtm, retr, uid, timeout, inode;
+            if (!(row >> sl >> local >> rem >> state >> txrx >> trtm >> retr >> uid >> timeout >> inode)) {
+                continue;
+            }
+            if (state != "0A") {
+                continue;
+            }
+            const std::size_t colon = local.rfind(':');
+            if (colon == std::string::npos) {
+                continue;
+            }
+            const unsigned long parsedPort = std::strtoul(local.substr(colon + 1).c_str(), nullptr, 16);
+            if (parsedPort == port) {
+                return inode;
+            }
+        }
+        return {};
+    };
+    std::string inode = findInode("/proc/net/tcp");
+    if (inode.empty()) {
+        inode = findInode("/proc/net/tcp6");
+    }
+    if (inode.empty()) {
+        return 0;
+    }
+    const std::string target = "socket:[" + inode + "]";
+    std::error_code ec;
+    for (const auto& procEntry : std::filesystem::directory_iterator("/proc", ec)) {
+        const std::string name = procEntry.path().filename().string();
+        if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+            continue;
+        }
+        std::error_code fdEc;
+        for (const auto& fdEntry : std::filesystem::directory_iterator(procEntry.path() / "fd", fdEc)) {
+            std::error_code linkEc;
+            const auto link = std::filesystem::read_symlink(fdEntry.path(), linkEc);
+            if (!linkEc && link.string() == target) {
+                return static_cast<std::uint32_t>(std::strtoul(name.c_str(), nullptr, 10));
+            }
+        }
+    }
+    return 0;
+#endif
 }
 
 int childProcessCount()
 {
+#ifdef _WIN32
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
@@ -115,6 +191,9 @@ int childProcessCount()
     }
     CloseHandle(snapshot);
     return count;
+#else
+    return 0;
+#endif
 }
 
 std::string sha256Hex(std::span<const std::uint8_t> data)
@@ -122,12 +201,29 @@ std::string sha256Hex(std::span<const std::uint8_t> data)
     return gs::platform::toHex(gs::platform::sha256(data));
 }
 
+#ifdef _WIN32
+using NativeSocket = SOCKET;
+constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
+#else
+using NativeSocket = int;
+constexpr NativeSocket kInvalidSocket = -1;
+#endif
+
 class Socket
 {
 public:
     Socket() : m_socket(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {}
-    explicit Socket(SOCKET s) : m_socket(s) {}
-    ~Socket() { closesocket(m_socket); }
+    explicit Socket(NativeSocket s) : m_socket(s) {}
+    ~Socket()
+    {
+#ifdef _WIN32
+        closesocket(m_socket);
+#else
+        if (m_socket >= 0) {
+            close(m_socket);
+        }
+#endif
+    }
     Socket(const Socket&) = delete;
     Socket& operator=(const Socket&) = delete;
 
@@ -142,12 +238,16 @@ public:
         sockaddr_in address = loopback(0);
         bind(m_socket, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         listen(m_socket, 1);
+#ifdef _WIN32
         int size = sizeof(address);
+#else
+        socklen_t size = sizeof(address);
+#endif
         getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &size);
         return ntohs(address.sin_port);
     }
 
-    SOCKET acceptOne(std::chrono::milliseconds timeout)
+    NativeSocket acceptOne(std::chrono::milliseconds timeout)
     {
         fd_set ready;
         FD_ZERO(&ready);
@@ -155,21 +255,32 @@ public:
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);
         timeval limit{static_cast<long>(seconds.count()),
                       static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(timeout - seconds).count())};
+#ifdef _WIN32
         if (select(0, &ready, nullptr, nullptr, &limit) != 1) {
-            return INVALID_SOCKET;
+#else
+        if (select(m_socket + 1, &ready, nullptr, nullptr, &limit) != 1) {
+#endif
+            return kInvalidSocket;
         }
         return accept(m_socket, nullptr, nullptr);
     }
 
     void sendText(std::string_view text) { send(m_socket, text.data(), static_cast<int>(text.size()), 0); }
-    void finishSending() { shutdown(m_socket, SD_SEND); }
+    void finishSending()
+    {
+#ifdef _WIN32
+        shutdown(m_socket, SD_SEND);
+#else
+        shutdown(m_socket, SHUT_WR);
+#endif
+    }
 
     std::string receiveAll(std::chrono::milliseconds timeout = std::chrono::seconds(10))
     {
         setReadTimeout(timeout);
         std::string data;
         char buffer[4096];
-        for (int n; (n = recv(m_socket, buffer, sizeof(buffer), 0)) > 0;) {
+        for (int n; (n = static_cast<int>(recv(m_socket, buffer, sizeof(buffer), 0))) > 0;) {
             data.append(buffer, static_cast<std::size_t>(n));
         }
         return data;
@@ -192,8 +303,15 @@ public:
 private:
     void setReadTimeout(std::chrono::milliseconds timeout)
     {
+#ifdef _WIN32
         const auto ms = static_cast<DWORD>(timeout.count());
         setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);
+        timeval limit{static_cast<long>(seconds.count()),
+                      static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(timeout - seconds).count())};
+        setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+#endif
     }
 
 public:
@@ -208,7 +326,7 @@ private:
         return address;
     }
 
-    SOCKET m_socket;
+    NativeSocket m_socket;
 };
 
 class TrackerLog
@@ -259,7 +377,7 @@ std::string deviceIdentity(const AdbClient& client, std::string_view serial)
 TEST_CASE("R3: the running adb server is used as it is")
 {
     const AdbClient client;
-    const DWORD before = listenerProcess(AdbClient::kDefaultPort);
+    const std::uint32_t before = listenerProcess(AdbClient::kDefaultPort);
     REQUIRE(before != 0);
     const auto version = ensureServer(client, kMissingAdb);
     REQUIRE(version);
@@ -325,7 +443,7 @@ TEST_CASE("ADB-004: push verified by size and a device-side checksum")
     for (std::uint8_t& byte : content) {
         byte = static_cast<std::uint8_t>(random());
     }
-    const std::string remote = std::format("/data/local/tmp/gs_adb_it_{}.bin", GetCurrentProcessId());
+    const std::string remote = std::format("/data/local/tmp/gs_adb_it_{}.bin", currentPid());
 
     const auto start = Clock::now();
     REQUIRE(client.push(g_serial, content, remote, 0644));
@@ -385,7 +503,7 @@ TEST_CASE("ADB-005: reverse reaches a host listener and can be removed")
     const AdbClient client;
     Socket listener;
     const std::uint16_t hostPort = listener.listenOnAnyPort();
-    const std::string device = std::format("tcp:{}", 28000 + GetCurrentProcessId() % 1000);
+    const std::string device = std::format("tcp:{}", 28000 + currentPid() % 1000);
 
     REQUIRE(client.reverse(g_serial, device, hostPort));
     const ForwardEntry entry{"", std::format("tcp:{}", hostPort), device};
@@ -397,8 +515,8 @@ TEST_CASE("ADB-005: reverse reaches a host listener and can be removed")
     auto peer = client.spawn(g_serial, "toybox nc 127.0.0.1 " + device.substr(4));
     REQUIRE(peer);
     {
-        const SOCKET accepted = listener.acceptOne(std::chrono::seconds(10));
-        REQUIRE(accepted != INVALID_SOCKET);
+        const NativeSocket accepted = listener.acceptOne(std::chrono::seconds(10));
+        REQUIRE(accepted != kInvalidSocket);
         Socket connection(accepted);
         const std::string line = "reverse-ok\n";
         REQUIRE(peer->writeStdin(std::span(reinterpret_cast<const std::uint8_t*>(line.data()), line.size())));
@@ -489,7 +607,10 @@ TEST_CASE("ADB-007: pairing or connecting where nothing listens fails with adb's
     const auto connected = client.connect("127.0.0.1:1");
     REQUIRE_FALSE(connected);
     CHECK(connected.error().kind == AdbErrorKind::Rejected);
-    CHECK(connected.error().message.starts_with("cannot connect to 127.0.0.1:1"));
+    const std::string& reason = connected.error().message;
+    CHECK((reason.starts_with("cannot connect to 127.0.0.1:1") ||
+           reason.starts_with("failed to connect to '127.0.0.1:1'") ||
+           reason.starts_with("failed to connect to 127.0.0.1:1")));
 }
 
 TEST_CASE("ADB-007: the adb server lists the wireless services it discovers")
@@ -510,7 +631,7 @@ TEST_CASE("ADB-001: a stopped server is started again and the device comes back"
     }
     REQUIRE(std::filesystem::exists(g_adbExecutable));
     const AdbClient client;
-    const DWORD oldServer = listenerProcess(AdbClient::kDefaultPort);
+    const std::uint32_t oldServer = listenerProcess(AdbClient::kDefaultPort);
 
     TrackerLog log;
     const DeviceTracker tracker(AdbClient::kDefaultPort, log.callback());
@@ -549,11 +670,15 @@ int main(int argc, char** argv)
     if (g_adbExecutable.empty()) {
         g_adbExecutable = std::filesystem::path(environment("ANDROID_HOME")) / "platform-tools" / "adb.exe";
     }
+#ifdef _WIN32
     WSADATA data{};
     WSAStartup(MAKEWORD(2, 2), &data);
+#endif
 
     doctest::Context context(argc, argv);
     const int result = context.run();
+#ifdef _WIN32
     WSACleanup();
+#endif
     return result;
 }

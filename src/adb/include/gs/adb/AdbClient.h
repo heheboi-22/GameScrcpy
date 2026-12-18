@@ -103,21 +103,22 @@ private:
     ShellPacketParser m_parser;
 };
 
+struct AdbClientTimeouts {
+    std::chrono::milliseconds request{10000};
+    std::chrono::milliseconds shellIdle{60000};
+    std::chrono::milliseconds transferIdle{60000};
+    std::chrono::milliseconds wireless{45000};
+};
+
 class AdbClient
 {
 public:
     using TransferProgress = adb::TransferProgress;
     using RemoteEntry = adb::RemoteEntry;
+    using Timeouts = AdbClientTimeouts;
 
     static constexpr std::uint16_t kDefaultPort = 5037;
     static constexpr int kMinimumServerVersion = 39;
-
-    struct Timeouts {
-        std::chrono::milliseconds request{10000};
-        std::chrono::milliseconds shellIdle{60000};
-        std::chrono::milliseconds transferIdle{60000};
-        std::chrono::milliseconds wireless{45000};
-    };
 
     explicit AdbClient(std::uint16_t port = kDefaultPort, Timeouts timeouts = {}) noexcept
         : m_port(port), m_timeouts(timeouts)

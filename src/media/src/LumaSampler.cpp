@@ -53,12 +53,12 @@ LumaReading readSpot(const Planes& planes, int width, int height, const LumaSpot
 }
 
 struct LumaSampler::State {
-    explicit State(ID3D11Device* device) : reader(device) {}
+    explicit State(NativeGpuDevice device) : reader(device) {}
 
     PlaneReader reader;
 };
 
-LumaSampler::LumaSampler(ID3D11Device* device) : m_state(std::make_unique<State>(device)) {}
+LumaSampler::LumaSampler(NativeGpuDevice device) : m_state(std::make_unique<State>(device)) {}
 
 LumaSampler::~LumaSampler() = default;
 

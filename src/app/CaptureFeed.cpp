@@ -32,7 +32,7 @@ std::uint16_t nextSession(std::uint16_t session) noexcept
 
 }
 
-CaptureFeed::CaptureFeed(ID3D11Device* device, std::unique_ptr<capture::CaptureSource> source)
+CaptureFeed::CaptureFeed(media::NativeGpuDevice device, std::unique_ptr<capture::CaptureSource> source)
     : m_device(device), m_source(std::move(source)), m_snapshots(std::make_shared<media::FrameSnapshots>(device)),
       m_whole(std::make_shared<media::FrameSnapshots>(device)), m_thumbnailer(std::make_unique<media::Thumbnailer>(device))
 {

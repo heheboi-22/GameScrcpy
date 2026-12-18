@@ -3,13 +3,32 @@ target_include_directories(gs_mockhost PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(gs_mockhost PUBLIC gs::ext gs::nlohmann_json PRIVATE gs::base gs::exthost gs::platform gs::script)
 gs_apply_compiler_policy(gs_mockhost)
 
-add_executable(gs_cli main.cpp DeviceTools.cpp DeviceTools.h ExtCommands.cpp ExtCommands.h ExtTemplates.cpp
-                      ExtTemplates.h McpRelay.cpp McpRelay.h ScriptBlueprints.cpp ScriptBlueprints.h
+if(WIN32)
+    set(gs_cli_platform_sources
+        windows/Entry.cpp
+        windows/McpRelay.cpp
+        windows/ShaderCompile.cpp
+    )
+elseif(UNIX AND NOT APPLE)
+    set(gs_cli_platform_sources
+        linux/Entry.cpp
+        linux/McpRelay.cpp
+        linux/ShaderCompile.cpp
+    )
+endif()
+
+add_executable(gs_cli main.cpp CliEntry.h DeviceTools.cpp DeviceTools.h ExtCommands.cpp ExtCommands.h ExtTemplates.cpp
+                      ExtTemplates.h McpRelay.h ScriptBlueprints.cpp ScriptBlueprints.h
                       ScriptCheckFailure.cpp ScriptCheckFailure.h ScriptProject.cpp ScriptProject.h ScriptRun.cpp
-                      ScriptTools.cpp ScriptTools.h KeyTools.cpp KeyTools.h)
+                      ScriptTools.cpp ScriptTools.h ShaderCompile.h KeyTools.cpp KeyTools.h
+                      ${gs_cli_platform_sources})
 set_target_properties(gs_cli PROPERTIES OUTPUT_NAME gs)
+target_include_directories(gs_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(gs_cli PRIVATE gs_mockhost gs::adb gs::base gs::bp gs::ext gs::input gs::platform gs::record
-                                         gs::script gs::session gs::tsstrip gs::nlohmann_json d3dcompiler ws2_32)
+                                         gs::script gs::session gs::tsstrip gs::nlohmann_json)
+if(WIN32)
+    target_link_libraries(gs_cli PRIVATE d3dcompiler ws2_32)
+endif()
 gs_apply_compiler_policy(gs_cli)
 add_dependencies(gs_cli gs_exthost_program)
 
@@ -21,6 +40,16 @@ add_custom_target(gs_typescript ALL
 )
 
 if(GS_BUILD_TESTS)
+    set(gs_has_tsc OFF)
+    if(WIN32)
+        set(gs_has_tsc ON)
+    else()
+        find_program(GS_TSC_EXECUTABLE NAMES tsc tsgo)
+        if(GS_TSC_EXECUTABLE OR EXISTS "${PROJECT_SOURCE_DIR}/third_party/typescript/lib/tsc")
+            set(gs_has_tsc ON)
+        endif()
+    endif()
+
     set(gs_cli_expect "${PROJECT_SOURCE_DIR}/cmake/ExpectExit.cmake")
     function(gs_cli_test name expected regex)
         set(arguments)
@@ -32,6 +61,9 @@ if(GS_BUILD_TESTS)
         add_test(NAME ${name}
                  COMMAND "${CMAKE_COMMAND}" "-DGS=$<TARGET_FILE:gs_cli>" "-DEXPECTED=${expected}" "-DREGEX=${regex}"
                          ${arguments} -P "${gs_cli_expect}")
+        if(NOT gs_has_tsc AND "${ARGV3}" STREQUAL "check")
+            set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "GS-CHECK-001")
+        endif()
     endfunction()
 
     file(GLOB gs_example_folders LIST_DIRECTORIES true CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/examples/extensions/*")
@@ -96,6 +128,9 @@ if(GS_BUILD_TESTS)
     gs_cli_test(gs_cli_check_busy_loop 0 "src/main[.]ts:3:5: warning GS-CHECK-101 [^\n]*\n1 problem\n" check
                 "${PROJECT_SOURCE_DIR}/tests/data/scripts/busy")
     add_test(NAME gs_cli_check_busy_loop_exit COMMAND gs_cli check "${PROJECT_SOURCE_DIR}/tests/data/scripts/busy")
+    if(NOT gs_has_tsc)
+        set_tests_properties(gs_cli_check_busy_loop_exit PROPERTIES SKIP_REGULAR_EXPRESSION "GS-CHECK-001")
+    endif()
     gs_cli_test(gs_cli_check_sleep_before_find 0
                 "src/main[.]ts:3:5: warning GS-CHECK-102 [^\n]*\nsrc/main[.]ts:13:9: warning GS-CHECK-102 [^\n]*\n2 problems\n"
                 check "${PROJECT_SOURCE_DIR}/tests/data/scripts/sleep-find")

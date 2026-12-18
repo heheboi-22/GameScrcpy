@@ -7,8 +7,10 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 }
 
+#ifdef _WIN32
 #include <d3d11.h>
 #include <wrl/client.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -29,7 +31,9 @@ using gs::media::VideoDecoder;
 using gs::media::VideoDecodeErrorKind;
 using gs::media::VideoDecoderOptions;
 using gs::media::VideoFrame;
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace {
 
@@ -61,10 +65,15 @@ std::int64_t steadyMicros()
 
 bool sampleable(const VideoFrame& frame)
 {
+#ifdef _WIN32
     auto* texture = reinterpret_cast<ID3D11Texture2D*>(frame.avFrame()->data[0]);
     D3D11_TEXTURE2D_DESC description{};
     texture->GetDesc(&description);
     return (description.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0;
+#else
+    (void)frame;
+    return false;
+#endif
 }
 
 std::uint64_t lumaHash(const VideoFrame& frame)
@@ -120,7 +129,7 @@ struct Outcome {
     std::vector<std::uint64_t> luma;
 };
 
-Outcome decodeRecording(std::string_view name, ID3D11Device* device, VideoDecoderOptions options = {})
+Outcome decodeRecording(std::string_view name, gs::media::NativeGpuDevice device, VideoDecoderOptions options = {})
 {
     const auto recording = readRecording(name);
     const auto packets = packetsOf(recording);
@@ -211,6 +220,7 @@ TEST_CASE("video decoder: software decodes every frame, at the size of its sessi
     }
 }
 
+#ifdef _WIN32
 TEST_CASE("video decoder: D3D11VA where the GPU decodes the codec, software elsewhere (MED-002)")
 {
     ComPtr<ID3D11Device> device;
@@ -253,6 +263,7 @@ TEST_CASE("R10: a hardware decoder that cannot open gives way to software right 
     CHECK(outcome.hardwarePictures == 0);
     CHECK(outcome.luma == software.luma);
 }
+#endif
 
 TEST_CASE("video decoder: packets out of order are reported")
 {
@@ -329,6 +340,7 @@ TEST_CASE("ADR-0114: a frame the decoder refuses is not counted as held, and the
     }
 }
 
+#ifdef _WIN32
 TEST_CASE("R11: a frame the graphics card cannot decode waits for the next key frame instead of turning the whole "
           "session software")
 {
@@ -417,3 +429,4 @@ TEST_CASE("R11: a graphics card that keeps failing takes the rest of the video s
     REQUIRE(decoder.push(packets[1], after));
     CHECK(decoder.hardware());
 }
+#endif

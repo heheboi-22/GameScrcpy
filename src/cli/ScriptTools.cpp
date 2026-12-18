@@ -5,16 +5,16 @@
 #include "ScriptProject.h"
 
 #include <gs/ext/Package.h>
+#include <gs/platform/Process.h>
 #include <gs/script/ApiFiles.h>
 #include <gs/script/Resources.h>
 #include <gs/tsstrip/Strip.h>
 
 #include <nlohmann/json.hpp>
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <iterator>
@@ -34,8 +34,6 @@ namespace gs::cli {
 namespace {
 
 namespace fs = std::filesystem;
-
-constexpr DWORD kCompilerBudget = kCompilerBudgetSeconds * 1000;
 
 constexpr std::string_view kMainTs = R"ts(export async function start({ signal }: TaskContext): Promise<void> {
     log.info("started on", device.info().model);
@@ -175,60 +173,6 @@ std::vector<script::NodeInfo> scannedNodes()
 std::string extensionDeclarations()
 {
     return script::extensionTypes(scannedNodes());
-}
-
-struct ProcessResult {
-    DWORD exitCode = 0;
-    std::string output;
-    bool timedOut = false;
-};
-
-std::optional<ProcessResult> runProcess(const fs::path& program, const std::wstring& arguments, const fs::path& folder)
-{
-    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
-    HANDLE readEnd = nullptr;
-    HANDLE writeEnd = nullptr;
-    if (!CreatePipe(&readEnd, &writeEnd, &security, 0)) {
-        return std::nullopt;
-    }
-    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = writeEnd;
-    startup.hStdError = writeEnd;
-    std::wstring command = L"\"" + program.wstring() + L"\" " + arguments;
-    PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
-                                        folder.c_str(), &startup, &process);
-    CloseHandle(writeEnd);
-    std::optional<ProcessResult> result;
-    if (created) {
-        result.emplace();
-        std::thread reader([readEnd, &output = result->output] {
-            char buffer[4096];
-            DWORD read = 0;
-            while (ReadFile(readEnd, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
-                output.append(buffer, read);
-            }
-        });
-        if (WaitForSingleObject(process.hProcess, kCompilerBudget) == WAIT_TIMEOUT) {
-            result->timedOut = true;
-            TerminateProcess(process.hProcess, static_cast<UINT>(kProblems));
-        }
-        WaitForSingleObject(process.hProcess, INFINITE);
-        DWORD exitCode = 0;
-        if (!GetExitCodeProcess(process.hProcess, &exitCode)) {
-            exitCode = static_cast<DWORD>(kProblems);
-        }
-        result->exitCode = exitCode;
-        CloseHandle(process.hProcess);
-        CloseHandle(process.hThread);
-        reader.join();
-    }
-    CloseHandle(readEnd);
-    return result;
 }
 
 std::pair<int, int> lineColumn(std::string_view code, std::size_t offset)
@@ -519,8 +463,38 @@ void typeProblems(const fs::path& folder, const std::vector<fs::path>& files, co
     if (typed.empty()) {
         return;
     }
-    const fs::path compiler = programFolder() / "typescript" / "tsc.exe";
+    fs::path compiler = programFolder() / "typescript" / platform::executableName("tsc");
     std::error_code error;
+    if (!fs::is_regular_file(compiler, error)) {
+        if (const char* pathEnv = std::getenv("PATH"); pathEnv != nullptr && *pathEnv != '\0') {
+            constexpr char kSep = fs::path::preferred_separator == '\\' ? ';' : ':';
+            const std::string_view pathList(pathEnv);
+            for (const std::string_view candidateName : {std::string_view("tsc"), std::string_view("tsgo")}) {
+                const std::string exe = platform::executableName(candidateName);
+                std::size_t pos = 0;
+                while (pos <= pathList.size()) {
+                    const std::size_t next = pathList.find(kSep, pos);
+                    const std::string_view dir =
+                        pathList.substr(pos, next == std::string_view::npos ? std::string_view::npos : next - pos);
+                    if (!dir.empty()) {
+                        const fs::path probe = fs::path(dir) / exe;
+                        std::error_code probeError;
+                        if (fs::is_regular_file(probe, probeError)) {
+                            compiler = probe;
+                            break;
+                        }
+                    }
+                    if (next == std::string_view::npos) {
+                        break;
+                    }
+                    pos = next + 1;
+                }
+                if (fs::is_regular_file(compiler, error)) {
+                    break;
+                }
+            }
+        }
+    }
     if (!fs::is_regular_file(compiler, error)) {
         problems.push_back({"", 0, 0, "error", "GS-CHECK-001",
                             "the TypeScript compiler is missing next to gs.exe (typescript/tsc.exe); reinstall "
@@ -563,13 +537,15 @@ void typeProblems(const fs::path& folder, const std::vector<fs::path>& files, co
         fs::remove_all(scratch, error);
         return;
     }
-    std::wstring arguments = L"-p \"" + (scratch / "tsconfig.json").wstring() + L"\" --noEmit --pretty false";
+    std::vector<std::string> args{"-p", utf8(scratch / "tsconfig.json"), "--noEmit", "--pretty", "false"};
     if (!locale.empty()) {
-        arguments += L" --locale " + std::wstring(locale.begin(), locale.end());
+        args.push_back("--locale");
+        args.push_back(locale);
     }
-    const std::optional<ProcessResult> result = runProcess(compiler, arguments, folder);
+    const platform::ProcessCaptureResult result = platform::runProcessCapture(
+        compiler, args, folder, std::chrono::seconds(kCompilerBudgetSeconds));
     fs::remove_all(scratch, error);
-    if (!result) {
+    if (!result.started) {
         problems.push_back({"", 0, 0, "error", "GS-CHECK-011", "the TypeScript compiler did not start", "check"});
         return;
     }
@@ -577,12 +553,12 @@ void typeProblems(const fs::path& folder, const std::vector<fs::path>& files, co
     static const std::regex general(R"(^(error|warning) (TS\d+): (.*)$)");
     std::size_t parsed = 0;
     std::size_t start = 0;
-    while (start < result->output.size()) {
-        std::size_t end = result->output.find('\n', start);
+    while (start < result.output.size()) {
+        std::size_t end = result.output.find('\n', start);
         if (end == std::string::npos) {
-            end = result->output.size();
+            end = result.output.size();
         }
-        std::string line = result->output.substr(start, end - start);
+        std::string line = result.output.substr(start, end - start);
         start = end + 1;
         std::erase(line, '\r');
         std::smatch match;
@@ -596,7 +572,9 @@ void typeProblems(const fs::path& folder, const std::vector<fs::path>& files, co
         }
     }
     if (const std::optional<CheckProblem> failed = compilerFailureOf(
-            CompilerRun{.exitCode = result->exitCode, .output = result->output, .timedOut = result->timedOut},
+            CompilerRun{.exitCode = static_cast<unsigned long>(result.exitCode),
+                        .output = result.output,
+                        .timedOut = result.timedOut},
             parsed);
         failed) {
         problems.push_back({"", 0, 0, "error", failed->code, failed->message, "check", {}, {}, {}, failed->arguments});

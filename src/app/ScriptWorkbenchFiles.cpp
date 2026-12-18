@@ -604,7 +604,8 @@ LogicWrite writeStarterLogic(const QString& folder, const QStringList& controlId
 
 QString checkedFileName(const QString& typed, QString& problem, FileNameMode mode)
 {
-    QString name = QDir::fromNativeSeparators(typed.trimmed());
+    QString name = typed.trimmed();
+    name.replace(u'\\', u'/');
     if (name.isEmpty()) {
         problem = translated(QT_TRANSLATE_NOOP("ScriptWorkbenchFiles", "Type a name for the file"));
         return {};

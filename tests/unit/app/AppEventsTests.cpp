@@ -15,7 +15,11 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <QCoreApplication>
 #include <QDir>
@@ -511,7 +515,11 @@ TEST_CASE("ADR-0112: a DLL asks for GameScrcpy's own events and hears them one a
     REQUIRE(phoneEvent.size() == 1);
     CHECK(phoneEvent[0][0] == "app.foreground");
     CHECK(phoneEvent[0][1] == nlohmann::json::parse(R"({"phone":"A","package":"com.example.game"})"));
+#if defined(_WIN32)
     CHECK(phoneEvent[0][2].get<std::uint64_t>() != static_cast<std::uint64_t>(GetCurrentThreadId()));
+#else
+    CHECK(phoneEvent[0][2].get<std::uint64_t>() != static_cast<std::uint64_t>(::gettid()));
+#endif
     CHECK(subscribe(*inside, "app.foreground", false) == GS_EXT_OK);
 
     for (exthost::Module* module :

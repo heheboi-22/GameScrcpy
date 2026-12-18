@@ -14,9 +14,11 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#if defined(_WIN32)
 #include <windows.h>
 
 #include <objbase.h>
+#endif
 
 #include <doctest/doctest.h>
 
@@ -54,6 +56,7 @@ namespace {
 class Apartment
 {
 public:
+#if defined(_WIN32)
     Apartment() : m_result(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
     ~Apartment()
     {
@@ -61,11 +64,17 @@ public:
             CoUninitialize();
         }
     }
+#else
+    Apartment() = default;
+    ~Apartment() {}
+#endif
     Apartment(const Apartment&) = delete;
     Apartment& operator=(const Apartment&) = delete;
 
 private:
+#if defined(_WIN32)
     HRESULT m_result;
+#endif
 };
 
 class Folder

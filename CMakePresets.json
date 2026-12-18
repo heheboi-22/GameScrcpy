@@ -59,6 +59,43 @@
         "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "OFF",
         "GS_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+    {
+      "name": "linux-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "GS_WARNINGS_AS_ERRORS": "OFF"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux-core-only",
+      "displayName": "Linux Core libraries and tests only (no Qt)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "GS_BUILD_APP": "OFF"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux Debug (Full Qt 6.12 App)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "GS_BUILD_APP": "ON"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux Release (Full Qt 6.12 App)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GS_BUILD_APP": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -66,13 +103,19 @@
     { "name": "msvc-release", "configurePreset": "msvc-release" },
     { "name": "msvc-asan", "configurePreset": "msvc-asan" },
     { "name": "core-only", "configurePreset": "core-only" },
-    { "name": "ci", "configurePreset": "ci" }
+    { "name": "ci", "configurePreset": "ci" },
+    { "name": "linux-core-only", "configurePreset": "linux-core-only" },
+    { "name": "linux-debug", "configurePreset": "linux-debug" },
+    { "name": "linux-release", "configurePreset": "linux-release" }
   ],
   "testPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
     { "name": "msvc-release", "configurePreset": "msvc-release", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
     { "name": "msvc-asan", "configurePreset": "msvc-asan", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
     { "name": "core-only", "configurePreset": "core-only", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
+    { "name": "linux-core-only", "configurePreset": "linux-core-only", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
+    { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
+    { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "^weekly$" } } },
     {
       "name": "endurance",
       "configurePreset": "msvc-release",

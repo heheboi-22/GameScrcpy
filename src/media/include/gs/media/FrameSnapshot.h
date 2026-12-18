@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gs/media/ColorMatrix.h"
+#include "gs/media/GpuHandle.h"
 
 #include <cstdint>
 #include <functional>
@@ -8,7 +9,6 @@
 #include <vector>
 
 struct AVFrame;
-struct ID3D11Device;
 
 namespace gs::media {
 
@@ -45,7 +45,7 @@ public:
     using Listener = std::function<void(const std::shared_ptr<const LumaSnapshot>&)>;
     using Watcher = std::function<void()>;
 
-    explicit FrameSnapshots(ID3D11Device* device = nullptr, int depth = 3);
+    explicit FrameSnapshots(NativeGpuDevice device = nullptr, int depth = 3);
     ~FrameSnapshots();
     FrameSnapshots(const FrameSnapshots&) = delete;
     FrameSnapshots& operator=(const FrameSnapshots&) = delete;

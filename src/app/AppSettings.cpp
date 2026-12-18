@@ -9,6 +9,7 @@
 #include <gs/base/Log.h>
 #include <gs/platform/Accessibility.h>
 #include <gs/platform/Autostart.h>
+#include <gs/platform/Process.h>
 
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -187,7 +188,7 @@ std::filesystem::path dataDirectory()
     if (QFileInfo::exists(programDirectory + QStringLiteral("/portable.flag"))) {
         return (programDirectory + QStringLiteral("/data")).toStdWString();
     }
-    return (qEnvironmentVariable("APPDATA") + QStringLiteral("/GameScrcpy")).toStdWString();
+    return platform::appDataDirectory();
 }
 
 AutostartAccess systemAutostart()

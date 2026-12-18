@@ -8,7 +8,9 @@ namespace gs::app {
 
 QString folderKey(const QString& folder)
 {
-    QString key = QDir::cleanPath(QDir::fromNativeSeparators(folder));
+    QString normalized = folder;
+    normalized.replace(u'\\', u'/');
+    QString key = QDir::cleanPath(normalized);
     while (key.size() > 3 && key.endsWith(u'/')) {
         key.chop(1);
     }

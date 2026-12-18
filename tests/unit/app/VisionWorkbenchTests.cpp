@@ -134,6 +134,7 @@ struct PaintedFrames : render::VideoItem {
     {
         const auto update = &PaintedFrames::updatePaintNode;
         QSGNode* node = (item.*update)(nullptr, nullptr);
+        node->preprocess();
         static_cast<QSGRenderNode*>(node)->prepare();
         node = (item.*update)(node, nullptr);
         delete node;

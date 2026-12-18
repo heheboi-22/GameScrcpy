@@ -1,7 +1,15 @@
 #pragma once
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -21,10 +29,26 @@
 
 namespace gs::adb::test {
 
+#ifdef _WIN32
+using SocketHandle = SOCKET;
+constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
+inline void closeSocket(SocketHandle s) { closesocket(s); }
+#else
+using SocketHandle = int;
+constexpr SocketHandle kInvalidSocket = -1;
+inline void closeSocket(SocketHandle s)
+{
+    if (s >= 0) {
+        ::shutdown(s, SHUT_RDWR);
+        ::close(s);
+    }
+}
+#endif
+
 class FakeConnection
 {
 public:
-    explicit FakeConnection(SOCKET socket) : m_socket(socket) {}
+    explicit FakeConnection(SocketHandle socket) : m_socket(socket) {}
 
     std::string readRequest()
     {
@@ -73,7 +97,7 @@ public:
     }
 
 private:
-    SOCKET m_socket;
+    SocketHandle m_socket;
 };
 
 class FakeAdbServer
@@ -83,15 +107,17 @@ public:
 
     explicit FakeAdbServer(Handler handler) : m_handler(std::move(handler))
     {
+#ifdef _WIN32
         WSADATA data{};
         WSAStartup(MAKEWORD(2, 2), &data);
+#endif
         m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         listen(m_listener, 8);
-        int size = sizeof(address);
+        socklen_t size = sizeof(address);
         getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &size);
         m_port = ntohs(address.sin_port);
         m_thread = std::thread([this] { serve(); });
@@ -100,9 +126,11 @@ public:
     ~FakeAdbServer()
     {
         m_stopping = true;
-        closesocket(m_listener);
+        closeSocket(m_listener);
         m_thread.join();
+#ifdef _WIN32
         WSACleanup();
+#endif
     }
 
     FakeAdbServer(const FakeAdbServer&) = delete;
@@ -126,8 +154,8 @@ private:
     void serve()
     {
         while (!m_stopping) {
-            const SOCKET client = accept(m_listener, nullptr, nullptr);
-            if (client == INVALID_SOCKET) {
+            const SocketHandle client = accept(m_listener, nullptr, nullptr);
+            if (client == kInvalidSocket) {
                 return;
             }
             {
@@ -136,7 +164,7 @@ private:
             }
             m_changed.notify_all();
             if (abandonedBeforeRequest(client)) {
-                closesocket(client);
+                closeSocket(client);
                 {
                     const std::lock_guard lock(m_mutex);
                     ++m_handled;
@@ -146,7 +174,7 @@ private:
             }
             FakeConnection connection(client);
             m_handler(connection);
-            closesocket(client);
+            closeSocket(client);
             {
                 const std::lock_guard lock(m_mutex);
                 ++m_handled;
@@ -155,17 +183,23 @@ private:
         }
     }
 
-    static bool abandonedBeforeRequest(SOCKET client)
+    static bool abandonedBeforeRequest(SocketHandle client)
     {
+#ifdef _WIN32
         DWORD wait = 5000;
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait), sizeof(wait));
+#else
+        timeval wait{};
+        wait.tv_sec = 5;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+#endif
         char header[4] = {};
-        const int peeked = recv(client, header, sizeof(header), MSG_PEEK);
+        const int peeked = static_cast<int>(recv(client, header, sizeof(header), MSG_PEEK));
         return peeked <= 0;
     }
 
     Handler m_handler;
-    SOCKET m_listener = INVALID_SOCKET;
+    SocketHandle m_listener = kInvalidSocket;
     std::uint16_t m_port = 0;
     std::atomic<bool> m_stopping{false};
     std::mutex m_mutex;
@@ -691,17 +725,21 @@ private:
 
 inline std::uint16_t closedPort()
 {
+#ifdef _WIN32
     WSADATA data{};
     WSAStartup(MAKEWORD(2, 2), &data);
-    const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
+    const SocketHandle s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-    int size = sizeof(address);
+    socklen_t size = sizeof(address);
     getsockname(s, reinterpret_cast<sockaddr*>(&address), &size);
-    closesocket(s);
+    closeSocket(s);
+#ifdef _WIN32
     WSACleanup();
+#endif
     return ntohs(address.sin_port);
 }
 
