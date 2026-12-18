@@ -1,0 +1,319 @@
+{
+  "format": "gamescrcpy.profile",
+  "version": 3,
+  "meta": {
+    "name": "Genshin Impact",
+    "app": "com.miHoYo.GenshinImpact",
+    "orientation": "landscape",
+    "reference": [
+      3200,
+      2136
+    ]
+  },
+  "screen": {
+    "scaleMode": "shortSide",
+    "safeArea": "ignore"
+  },
+  "controls": [
+    {
+      "id": "move",
+      "name": "Move",
+      "type": "wasd",
+      "anchor": "bottomLeft",
+      "offset": [
+        0.22,
+        -0.25
+      ],
+      "radius": 0.13,
+      "walkScale": 0.45,
+      "inputs": {
+        "up": "KeyW",
+        "down": "KeyS",
+        "left": "KeyA",
+        "right": "KeyD",
+        "walk": "ControlLeft"
+      }
+    },
+    {
+      "id": "view",
+      "name": "Camera",
+      "type": "camera",
+      "anchor": "center",
+      "offset": [
+        0.18,
+        -0.05
+      ],
+      "lockKey": "Backquote",
+      "sensitivity": [
+        1.0,
+        1.0
+      ],
+      "inputs": {
+        "look": "Mouse.Move"
+      }
+    },
+    {
+      "id": "cursor",
+      "name": "Free Cursor (Hold)",
+      "type": "tempCursor",
+      "anchor": "center",
+      "offset": [
+        0.0,
+        0.0
+      ],
+      "inputs": {
+        "press": "AltLeft"
+      }
+    },
+    {
+      "id": "zoom",
+      "name": "Camera Zoom",
+      "type": "pinch",
+      "anchor": "center",
+      "offset": [
+        0.0,
+        0.0
+      ],
+      "span": 0.22,
+      "step": 0.05,
+      "inputs": {
+        "zoomIn": "Mouse.WheelUp",
+        "zoomOut": "Mouse.WheelDown"
+      }
+    },
+    {
+      "id": "attack",
+      "name": "Attack / Charged",
+      "type": "hold",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.2667,
+        -0.195
+      ],
+      "inputs": {
+        "press": "Mouse.Left"
+      }
+    },
+    {
+      "id": "dash",
+      "name": "Sprint / Dash",
+      "type": "hold",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.1199,
+        -0.122
+      ],
+      "inputs": {
+        "press": "Mouse.Right"
+      }
+    },
+    {
+      "id": "dash_shift",
+      "name": "Sprint / Dash (Shift)",
+      "type": "hold",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.1199,
+        -0.122
+      ],
+      "inputs": {
+        "press": "ShiftLeft"
+      }
+    },
+    {
+      "id": "skill",
+      "name": "Elemental Skill",
+      "type": "hold",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.412,
+        -0.122
+      ],
+      "inputs": {
+        "press": "KeyE"
+      }
+    },
+    {
+      "id": "burst",
+      "name": "Elemental Burst",
+      "type": "tap",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.5423,
+        -0.092
+      ],
+      "inputs": {
+        "press": "KeyQ"
+      }
+    },
+    {
+      "id": "jump",
+      "name": "Jump / Glide",
+      "type": "tap",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.1199,
+        -0.285
+      ],
+      "inputs": {
+        "press": "Space"
+      }
+    },
+    {
+      "id": "aim",
+      "name": "Aim Mode",
+      "type": "tap",
+      "anchor": "bottomRight",
+      "offset": [
+        -0.2,
+        -0.38
+      ],
+      "inputs": {
+        "press": "KeyR"
+      }
+    },
+    {
+      "id": "gadget",
+      "name": "Gadget",
+      "type": "tap",
+      "anchor": "bottom",
+      "offset": [
+        -0.2727,
+        -0.095
+      ],
+      "inputs": {
+        "press": "KeyZ"
+      }
+    },
+    {
+      "id": "interact",
+      "name": "Interact / Pick Up",
+      "type": "tap",
+      "anchor": "center",
+      "offset": [
+        0.21,
+        0.0
+      ],
+      "inputs": {
+        "press": "KeyF"
+      }
+    },
+    {
+      "id": "member1",
+      "name": "Party 1",
+      "type": "tap",
+      "anchor": "right",
+      "offset": [
+        -0.1423,
+        -0.155
+      ],
+      "inputs": {
+        "press": "Digit1"
+      }
+    },
+    {
+      "id": "member2",
+      "name": "Party 2",
+      "type": "tap",
+      "anchor": "right",
+      "offset": [
+        -0.1423,
+        -0.065
+      ],
+      "inputs": {
+        "press": "Digit2"
+      }
+    },
+    {
+      "id": "member3",
+      "name": "Party 3",
+      "type": "tap",
+      "anchor": "right",
+      "offset": [
+        -0.1423,
+        0.025
+      ],
+      "inputs": {
+        "press": "Digit3"
+      }
+    },
+    {
+      "id": "member4",
+      "name": "Party 4",
+      "type": "tap",
+      "anchor": "right",
+      "offset": [
+        -0.1423,
+        0.112
+      ],
+      "inputs": {
+        "press": "Digit4"
+      }
+    },
+    {
+      "id": "menu",
+      "name": "Paimon Menu",
+      "type": "tap",
+      "anchor": "topLeft",
+      "offset": [
+        0.0599,
+        0.052
+      ],
+      "inputs": {
+        "press": "Escape"
+      }
+    },
+    {
+      "id": "map",
+      "name": "Map",
+      "type": "tap",
+      "anchor": "topLeft",
+      "offset": [
+        0.16,
+        0.14
+      ],
+      "inputs": {
+        "press": "KeyM"
+      }
+    },
+    {
+      "id": "quest",
+      "name": "Quest / Navigate",
+      "type": "tap",
+      "anchor": "topLeft",
+      "offset": [
+        0.1273,
+        0.27
+      ],
+      "inputs": {
+        "press": "KeyV"
+      }
+    },
+    {
+      "id": "bag",
+      "name": "Bag",
+      "type": "tap",
+      "anchor": "topRight",
+      "offset": [
+        -0.1558,
+        0.055
+      ],
+      "inputs": {
+        "press": "KeyB"
+      }
+    },
+    {
+      "id": "character",
+      "name": "Character Menu",
+      "type": "tap",
+      "anchor": "topRight",
+      "offset": [
+        -0.0809,
+        0.055
+      ],
+      "inputs": {
+        "press": "KeyC"
+      }
+    }
+  ]
+}

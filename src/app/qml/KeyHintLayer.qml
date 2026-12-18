@@ -32,6 +32,10 @@ Item {
     property real flashClock: 0
     property var flashSerials: ({})
 
+    readonly property real hintScale: hintLayer.picture.height > 0
+                                      ? Math.max(Theme.hint.minScale,
+                                                 Math.min(1, hintLayer.picture.height / Theme.hint.scaleRefHeight))
+                                      : 1
     readonly property bool introducing: internal.introducing
 
     function selectedOf(hint: var): bool {
@@ -112,7 +116,9 @@ Item {
         readonly property bool module: type === "component" || type === "behavior"
         readonly property var places: {
             const points = spot.modelData.points ?? []
-            const placed = (point, label) => ({ x: point.x - spot.modelData.x, y: point.y - spot.modelData.y, label })
+            const scale = hintLayer.hintScale
+            const placed = (point, label) => ({ x: (point.x - spot.modelData.x) / scale,
+                                                y: (point.y - spot.modelData.y) / scale, label })
             if (spot.module)
                 return points.map(point => placed(point, ""))
             if (spot.type === "multiPress")
@@ -125,10 +131,13 @@ Item {
             return []
         }
         readonly property var track: type === "swipe"
-                                     ? (modelData.path ?? []).map(point => Qt.point(point.x - modelData.x,
-                                                                                    point.y - modelData.y))
+                                     ? (modelData.path ?? []).map(point => Qt.point((point.x - modelData.x) / hintLayer.hintScale,
+                                                                                    (point.y - modelData.y) / hintLayer.hintScale))
                                      : []
-        readonly property rect frame: control.bounds
+        readonly property rect frame: Qt.rect(control.bounds.x * hintLayer.hintScale,
+                                              control.bounds.y * hintLayer.hintScale,
+                                              control.bounds.width * hintLayer.hintScale,
+                                              control.bounds.height * hintLayer.hintScale)
 
         x: hintLayer.picture.x + modelData.x
         y: hintLayer.picture.y + modelData.y
@@ -170,10 +179,12 @@ Item {
             ControlHint {
                 id: control
 
+                transformOrigin: Item.TopLeft
+                scale: hintLayer.hintScale
                 type: spot.type
                 keys: spot.modelData.keys ?? []
-                rx: spot.modelData.rx ?? 0
-                ry: spot.modelData.ry ?? 0
+                rx: (spot.modelData.rx ?? 0) / hintLayer.hintScale
+                ry: (spot.modelData.ry ?? 0) / hintLayer.hintScale
                 cells: spot.modelData.cells ?? 0
                 firstDeg: spot.modelData.firstDeg ?? 0
                 path: spot.track

@@ -288,7 +288,7 @@ Item {
         width: Math.ceil(canvas.paint.x + canvas.paint.width) + canvas.margin - canvas.x
         height: Math.ceil(canvas.paint.y + canvas.paint.height) + canvas.margin - canvas.y
         layer.enabled: hint.shaded
-        layer.smooth: false
+        layer.smooth: hint.scale < 1
         layer.effect: MultiEffect {
             autoPaddingEnabled: false
             shadowEnabled: true

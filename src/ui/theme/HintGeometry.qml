@@ -128,4 +128,6 @@ QtObject {
     final readonly property real wheelArrow: 2.4
 
     final readonly property real thumbScale: 0.5
+    final readonly property real scaleRefHeight: 900
+    final readonly property real minScale: 0.35
 }
