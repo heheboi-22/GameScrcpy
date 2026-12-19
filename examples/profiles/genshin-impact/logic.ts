@@ -95,7 +95,28 @@ const icons = [
 ] as const;
 let lastIcon: typeof icons[number] = icons[0];
 
+async function hasActionGlyph(x: number, y: number): Promise<boolean> {
+    const patch = await vision.findColor("#FFFFFF", {
+        region: { x: x - 0.038, y: y - 0.057, width: 0.076, height: 0.114 },
+        tolerance: 0.28,
+        timeoutMs: 1000,
+    });
+    return patch !== null &&
+        Math.abs(patch.x - x) <= 0.016 && Math.abs(patch.y - y) <= 0.024 &&
+        patch.width >= 0.017 && patch.width <= 0.071 &&
+        patch.height >= 0.035 && patch.height <= 0.108 &&
+        patch.score >= 0.16 && patch.score <= 0.78;
+}
+
 async function checkActionHud(): Promise<boolean> {
+    const buttons = await Promise.all([
+        hasActionGlyph(0.92, 0.713),
+        hasActionGlyph(0.92, 0.885),
+        hasActionGlyph(0.822, 0.805),
+    ]);
+    if (buttons.filter(Boolean).length >= 2) {
+        return true;
+    }
     if (await vision.find(lastIcon[0], findOptions(lastIcon[1]))) {
         return true;
     }
