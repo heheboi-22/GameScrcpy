@@ -13,6 +13,7 @@
 #include <QObject>
 #include <QWheelEvent>
 #include <QWindow>
+#include <QtLogging>
 
 #include <cstdint>
 #include <cstring>
@@ -155,6 +156,7 @@ struct PlatformInputBridge::Impl final : public QObject {
     zwp_relative_pointer_manager_v1* relativeManager = nullptr;
     zwp_locked_pointer_v1* lockedPointer = nullptr;
     zwp_relative_pointer_v1* relativePointer = nullptr;
+    bool wlLockActive = false;
 #endif
 
     explicit Impl(platform::InputCapture& cap)
@@ -224,8 +226,19 @@ struct PlatformInputBridge::Impl final : public QObject {
         }
     }
 
+    static void onPointerLocked(void* data, zwp_locked_pointer_v1* /*locked*/)
+    {
+        static_cast<Impl*>(data)->wlLockActive = true;
+    }
+
+    static void onPointerUnlocked(void* data, zwp_locked_pointer_v1* /*locked*/)
+    {
+        static_cast<Impl*>(data)->wlLockActive = false;
+    }
+
     static constexpr wl_registry_listener kRegistryListener{&onRegistryGlobal, &onRegistryGlobalRemove};
     static constexpr zwp_relative_pointer_v1_listener kRelativeListener{&onRelativeMotion};
+    static constexpr zwp_locked_pointer_v1_listener kLockedPointerListener{&onPointerLocked, &onPointerUnlocked};
 
     void ensureWayland()
     {
@@ -264,6 +277,7 @@ struct PlatformInputBridge::Impl final : public QObject {
             zwp_locked_pointer_v1_destroy(lockedPointer);
             lockedPointer = nullptr;
         }
+        wlLockActive = false;
         if (wlDisplay != nullptr) {
             wl_display_flush(wlDisplay);
         }
@@ -292,6 +306,16 @@ struct PlatformInputBridge::Impl final : public QObject {
             if (pointerConstraints != nullptr && surface != nullptr && pointer != nullptr) {
                 lockedPointer = zwp_pointer_constraints_v1_lock_pointer(
                     pointerConstraints, surface, pointer, nullptr, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+                if (lockedPointer != nullptr) {
+                    zwp_locked_pointer_v1_add_listener(lockedPointer, &kLockedPointerListener, this);
+                    const QSize size = win->size();
+                    if (size.width() > 0 && size.height() > 0) {
+                        zwp_locked_pointer_v1_set_cursor_position_hint(
+                            lockedPointer, wl_fixed_from_double(size.width() * 0.5),
+                            wl_fixed_from_double(size.height() * 0.5));
+                    }
+                    wl_surface_commit(surface);
+                }
             }
             if (relativeManager != nullptr && pointer != nullptr) {
                 relativePointer = zwp_relative_pointer_manager_v1_get_relative_pointer(relativeManager, pointer);
@@ -300,6 +324,9 @@ struct PlatformInputBridge::Impl final : public QObject {
                 }
             }
             wl_display_flush(wlDisplay);
+            qInfo("wayland pointer lock: constraint=%s relative=%s (pointer=%s surface=%s)",
+                  lockedPointer != nullptr ? "yes" : "no", relativePointer != nullptr ? "yes" : "no",
+                  pointer != nullptr ? "yes" : "no", surface != nullptr ? "yes" : "no");
         }
 #endif
     }
@@ -315,6 +342,12 @@ struct PlatformInputBridge::Impl final : public QObject {
         }
 
         const QEvent::Type type = event->type();
+#if defined(GS_HAS_WAYLAND_INPUT)
+        if (pointerLocked && (type == QEvent::Enter || type == QEvent::FocusIn) &&
+            (lockedPointer == nullptr || relativePointer == nullptr)) {
+            syncPointerLock();
+        }
+#endif
         if (type == QEvent::KeyPress || type == QEvent::KeyRelease) {
             const auto* keyEvent = static_cast<const QKeyEvent*>(event);
             if (keyEvent->isAutoRepeat()) {
