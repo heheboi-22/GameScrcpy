@@ -1393,3 +1393,22 @@ TEST_CASE("bytes that are no UTF-8 do not stop the settings from being written")
     CHECK(json.find("10.0.0.2:5555") != std::string::npos);
     CHECK(load<Settings>(json).usable);
 }
+
+TEST_CASE("Android mouse camera processing is opt-in, live and overridable per device")
+{
+    const Entry* camera = findSetting("touch.androidCamera");
+    REQUIRE(camera != nullptr);
+    CHECK(camera->page == Page::Input);
+    CHECK(camera->kind == Kind::Boolean);
+    CHECK(camera->facets.scope == Scope::Device);
+    CHECK(camera->facets.live);
+    CHECK(camera->defaultValue == Value(false));
+    Settings settings;
+    CHECK_FALSE(settings.touch.androidCamera);
+    settings.touch.androidCamera = true;
+    CHECK(load<Settings>(save(settings)).document.touch.androidCamera);
+    DeviceSettings device;
+    CHECK(setOverride(device, "touch.androidCamera", Value(false)));
+    CHECK_FALSE(effectiveSettings(settings, device).touch.androidCamera);
+    CHECK(effectiveSettings(settings, DeviceSettings{}).touch.androidCamera);
+}

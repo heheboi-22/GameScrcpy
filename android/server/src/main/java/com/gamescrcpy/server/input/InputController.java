@@ -9,6 +9,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import com.gamescrcpy.protocol.Enums.KeyAction;
 import com.gamescrcpy.protocol.Messages.BackOrScreenOn;
+import com.gamescrcpy.protocol.Messages.CameraDelta;
 import com.gamescrcpy.protocol.Messages.Key;
 import com.gamescrcpy.protocol.Messages.Scroll;
 import com.gamescrcpy.protocol.Messages.Text;
@@ -29,6 +30,7 @@ public final class InputController implements InputDispatch.Target {
     private final Supplier<TouchGeometry> geometry;
     private final BooleanSupplier screenOn;
     private final TouchPlanner planner;
+    private final CameraTracker camera = new CameraTracker(this::touch);
     private final InjectionReports reports;
     private final MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[POINTERS];
     private final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[POINTERS];
@@ -52,6 +54,11 @@ public final class InputController implements InputDispatch.Target {
         }
         scrollProperties[0].id = 0;
         scrollProperties[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+    }
+
+    @Override
+    public void camera(CameraDelta delta) {
+        camera.accept(delta, geometry.get());
     }
 
     @Override
@@ -122,6 +129,7 @@ public final class InputController implements InputDispatch.Target {
 
     @Override
     public void releaseAll() {
+        camera.clear();
         final int count = planner.prepareCancelAll(SystemClock.uptimeMillis());
         final boolean[] delivered = new boolean[count];
         for (int i = 0; i < count; ++i) {

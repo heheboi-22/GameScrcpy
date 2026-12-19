@@ -151,6 +151,8 @@ public:
 
     bool trySend(const protocol::TouchFrame& frame) override { return channel->send(frame); }
 
+    bool sendCamera(const protocol::CameraDelta& delta) override { return channel->sendCamera(delta); }
+
     void frameWaited(Microseconds waited) override { channel->noteTouchWait(waited.count()); }
 
     void pointerState(input::PointerState state) override
@@ -275,6 +277,7 @@ public:
     std::uint64_t revision = 0;
     std::uint64_t pacing = 0;
     std::uint64_t sinkEpoch = 0;
+    bool androidCamera = false;
     bool restoring = false;
     bool synced = false;
     Memory memory;
@@ -1374,6 +1377,13 @@ input::MappingEngine* InputHost::engineOf(Lane& lane, Microseconds now)
         lane.pacing = lane.channel->pacing();
         return nullptr;
     }
+    const bool androidCamera = lane.channel->androidCamera() && lane.profile &&
+                               std::ranges::count_if(lane.profile->controls, [](const input::Control& control) {
+                                   return std::holds_alternative<input::CameraControl>(control.kind);
+                               }) == 1;
+    if (lane.engine && lane.androidCamera != androidCamera) {
+        dropEngine(lane, now);
+    }
     const std::optional<InputScreen> screen = lane.channel->screen();
     if (lane.engine && screen) {
         bool anew = lane.engine->retarget(screen->geometry, screen->videoSession, now);
@@ -1405,7 +1415,10 @@ input::MappingEngine* InputHost::engineOf(Lane& lane, Microseconds now)
     config.screen = screen->geometry;
     config.refreshHz = screen->refreshHz;
     config.touchRateHz = lane.channel->touchRateHz();
-    config.maxPointers = kEnginePointers;
+    static_assert(kEnginePointers == 24);
+    lane.androidCamera = androidCamera;
+    config.androidCamera = androidCamera;
+    config.maxPointers = config.androidCamera ? 22 : kEnginePointers;
     config.defaultLockKey = m_lockKey;
     config.seed = m_seed;
     config.modules = m_modules;

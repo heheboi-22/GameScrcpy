@@ -96,6 +96,7 @@ public:
     void setAudioTap(media::AudioTap tap);
     void setScreenOff(bool off);
     void wakeScreen();
+    void setAndroidCamera(bool enabled);
     void setVideoPriority(protocol::VideoPriority priority);
     void setVideoPriority(settings::PicturePriority priority);
     [[nodiscard]] bool screenOff() const noexcept;
@@ -223,6 +224,7 @@ private:
     SessionMetrics m_metrics;
     session::SessionPhase m_phase = session::SessionPhase::Idle;
     std::uint32_t m_capabilities = 0;
+    bool m_androidCamera = false;
     bool m_clipboardShared = false;
     QString m_sharedClipboard;
     std::uint32_t m_clipboardSequence = 0;

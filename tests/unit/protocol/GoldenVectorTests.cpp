@@ -189,7 +189,7 @@ TEST_CASE("golden vectors: every message encodes and decodes byte for byte")
         }
         covered.insert(name);
     }
-    CHECK(covered.size() == 75);
+    CHECK(covered.size() == 76);
 }
 
 TEST_CASE("golden vectors: malformed inputs fail with the error mandated by SPEC 3.3")

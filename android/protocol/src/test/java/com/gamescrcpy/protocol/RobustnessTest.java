@@ -142,7 +142,7 @@ class RobustnessTest {
         assertEncodeError(EncodeError.MALFORMED_UTF8, () -> Codec.encodeFrame(text));
 
         final Welcome reserved = new Welcome();
-        reserved.capabilities = 1L << 16;
+        reserved.capabilities = 1L << 17;
         assertEncodeError(EncodeError.VALUE_OUT_OF_RANGE, () -> Codec.encodeFrame(reserved));
 
         final DeviceStatus overfull = new DeviceStatus();

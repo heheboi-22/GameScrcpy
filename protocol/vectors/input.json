@@ -4,6 +4,25 @@
   "family": "input",
   "vectors": [
     {
+      "name": "camera-delta",
+      "message": "CameraDelta",
+      "channel": "control",
+      "direction": "toServer",
+      "fields": {
+        "videoSession": 7,
+        "operation": 0,
+        "anchorX": 40000,
+        "anchorY": 30000,
+        "left": 20000,
+        "top": 10000,
+        "right": 60000,
+        "bottom": 50000,
+        "dx": "-12345678",
+        "dy": "23456789"
+      },
+      "hex": "01060000001f0007009c4075304e202710ea60c350ffffffffff439eb2000000000165ec15"
+    },
+    {
       "name": "touch-frame-single-down",
       "message": "TouchFrame",
       "channel": "control",

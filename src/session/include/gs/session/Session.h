@@ -59,7 +59,8 @@ struct VideoDownsize {
 };
 
 template <typename M>
-inline constexpr bool kIsInput = std::is_same_v<M, protocol::TouchFrame> || std::is_same_v<M, protocol::Key> ||
+inline constexpr bool kIsInput = std::is_same_v<M, protocol::CameraDelta> ||
+                                 std::is_same_v<M, protocol::TouchFrame> || std::is_same_v<M, protocol::Key> ||
                                  std::is_same_v<M, protocol::Text> || std::is_same_v<M, protocol::Scroll> ||
                                  std::is_same_v<M, protocol::BackOrScreenOn> ||
                                  std::is_same_v<M, protocol::UhidInput>;

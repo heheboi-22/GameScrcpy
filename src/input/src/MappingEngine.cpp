@@ -275,7 +275,8 @@ MappingEngine::Built MappingEngine::build(const Control& control, const Coordina
                                  .perCount = perCount(camera->sensitivity),
                                  .idleRecenter = milliseconds(camera->idleRecenterMs),
                                  .frame = m_frame,
-                                 .wholePicture = camera->range == CameraRange::Screen}},
+                                 .wholePicture = camera->range == CameraRange::Screen,
+                                 .android = m_config.androidCamera ? &m_sink : nullptr}},
                 true};
     }
     if (const auto* padCamera = std::get_if<PadCameraControl>(&control.kind)) {

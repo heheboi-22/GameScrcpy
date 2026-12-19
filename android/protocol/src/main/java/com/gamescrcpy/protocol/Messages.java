@@ -289,6 +289,35 @@ public final class Messages {
         }
     }
 
+    public static final class CameraDelta implements Message {
+        public int videoSession;
+        public int operation;
+        public int anchorX;
+        public int anchorY;
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+        public long dx;
+        public long dy;
+
+        @Override public MessageType type() { return MessageType.CAMERA_DELTA; }
+
+        @Override
+        public void visit(FieldVisitor v) {
+            videoSession = v.u16("videoSession", videoSession);
+            operation = v.u8Range("operation", operation, 0, 2);
+            anchorX = v.u16("anchorX", anchorX);
+            anchorY = v.u16("anchorY", anchorY);
+            left = v.u16("left", left);
+            top = v.u16("top", top);
+            right = v.u16("right", right);
+            bottom = v.u16("bottom", bottom);
+            dx = v.i64("dx", dx);
+            dy = v.i64("dy", dy);
+        }
+    }
+
     public static final class Key implements Message {
         public KeyAction action = KeyAction.DOWN;
         public long keycode;

@@ -67,6 +67,7 @@ struct EngineConfig {
     std::optional<Chord> defaultLockKey;
     std::shared_ptr<ModuleFactory> modules;
     bool locked = false;
+    bool androidCamera = false;
 };
 
 enum class CursorPhase : std::uint8_t { Down, Move, Up, Cancel };

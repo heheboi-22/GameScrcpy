@@ -69,6 +69,19 @@ Item {
             AppSettings.toursQuiet = false
         }
 
+        function test_androidCameraCanBeSetGlobally() {
+            SettingsCatalog.entries = ({ "touch.androidCamera": { title: "Camera", description: "",
+                                                                  defaultValue: false, perDevice: true } })
+            AppSettings.values = ({ "touch.androidCamera": false })
+            test.page.open("input")
+            const setting = findChild(test.page, "androidCameraSwitch")
+            verify(setting !== null)
+            compare(setting.value, false)
+            verify(setting.commit(true))
+            compare(AppSettings.values["touch.androidCamera"], true)
+            compare(AppSettings.deviceWrites, 0)
+        }
+
         function test_R11_openingAGroupLeavesTheDeviceScopeAlone() {
             SettingsCatalog.enterDevice("aid:1", "Pixel 8")
             compare(SettingsCatalog.scoped, true)

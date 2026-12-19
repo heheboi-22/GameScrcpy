@@ -188,7 +188,7 @@ def _welcome(w: Writer, f: dict) -> None:
     for e in f["encoders"]:
         encode_encoder(w, e)
     w.u8(enum_value(AUDIO_STATUS, f["audioStatus"]))
-    assert f["capabilities"] < (1 << 16)
+    assert f["capabilities"] < (1 << 17)
     w.u32(f["capabilities"])
     w.boolean(f["resumed"])
 
@@ -208,6 +208,16 @@ def _channel_open(w: Writer, f: dict) -> None:
 @message("ChannelAccepted", 0x8006, "handshake")
 def _channel_accepted(w: Writer, f: dict) -> None:
     w.u8(CHANNEL[f["channel"]])
+
+
+@message("CameraDelta", 0x0106, "control")
+def _camera_delta(w: Writer, f: dict) -> None:
+    w.u16(f["videoSession"])
+    w.u8(f["operation"])
+    for field in ("anchorX", "anchorY", "left", "top", "right", "bottom"):
+        w.u16(f[field])
+    w.i64(int(f["dx"]))
+    w.i64(int(f["dy"]))
 
 
 @message("TouchFrame", 0x0101, "control")
@@ -857,6 +867,10 @@ def handshake_vectors() -> list[dict]:
 
 def input_vectors() -> list[dict]:
     return [
+        ok("camera-delta", "CameraDelta", {
+            "videoSession": 7, "operation": 0, "anchorX": 40000, "anchorY": 30000,
+            "left": 20000, "top": 10000, "right": 60000, "bottom": 50000,
+            "dx": "-12345678", "dy": "23456789"}),
         ok("touch-frame-single-down", "TouchFrame", {
             "videoSession": 1, "points": [touch_point("down", 0, 32768, 32768, 65535)]}),
         ok("touch-frame-joystick-and-camera", "TouchFrame", {
@@ -1464,10 +1478,12 @@ def malformed_vectors() -> list[dict]:
     welcome_17 = (b"\x00" * 4 + struct.pack(">H", 28) + b"\x00" + struct.pack(">B", 17)
                   + b"\x00" * 15)
     welcome_reserved = (b"\x00" * 4 + struct.pack(">H", 28) + b"\x00" + b"\x00" + b"\x00"
-                        + b"\x00" + struct.pack(">I", 1 << 16))
+                        + b"\x00" + struct.pack(">I", 1 << 17))
     app_entry_reserved = struct.pack(">IHB", 1, 1, 0) + struct.pack(">BQB", 0, 1, 0x08)
     video_session = struct.pack(">BHHIHHBHHHH", 1, 1080, 2400, 0, 1080, 2400, 0, 0, 0, 0, 0)
     return [
+        bad("camera-invalid-operation", "control", "toServer", "OutOfRange",
+            raw_frame(0x0106, bytes(2) + bytes([3]) + bytes(28))),
         bad("frame-header-truncated", "control", "toServer", "Truncated",
             bytes.fromhex("0101000000")),
         bad("unknown-type", "control", "toServer", "UnknownType", raw_frame(0x01FF, b"")),

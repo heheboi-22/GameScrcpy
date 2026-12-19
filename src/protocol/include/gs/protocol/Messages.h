@@ -24,6 +24,7 @@ enum class MessageType : std::uint16_t {
     ChannelAccepted = 0x8006,
 
     TouchFrame = 0x0101,
+    CameraDelta = 0x0106,
     Key = 0x0102,
     Text = 0x0103,
     Scroll = 0x0104,
@@ -206,7 +207,7 @@ struct ClientHello {
 struct Welcome {
     static constexpr MessageType kType = MessageType::Welcome;
     static constexpr std::string_view kName = "Welcome";
-    static constexpr std::uint32_t kCapabilityMask = 0xFFFF;
+    static constexpr std::uint32_t kCapabilityMask = 0x1FFFF;
     static constexpr std::uint32_t kClipboard = 1u << 0;
     static constexpr std::uint32_t kText = 1u << 1;
     static constexpr std::uint32_t kUhid = 1u << 2;
@@ -222,6 +223,7 @@ struct Welcome {
     static constexpr std::uint32_t kUhidGamepad = 1u << 12;
     static constexpr std::uint32_t kScreenState = 1u << 13;
     static constexpr std::uint32_t kInput = 1u << 14;
+    static constexpr std::uint32_t kCameraDelta = 1u << 16;
     static constexpr std::uint32_t kStorage = 1u << 15;
 
     std::string serverVersion;
@@ -356,6 +358,39 @@ struct TouchFrame {
     }
 
     friend bool operator==(const TouchFrame&, const TouchFrame&) = default;
+};
+
+struct CameraDelta {
+    static constexpr MessageType kType = MessageType::CameraDelta;
+    static constexpr std::string_view kName = "CameraDelta";
+
+    std::uint16_t videoSession = 0;
+    std::uint8_t operation = 0;
+    std::uint16_t anchorX = 0;
+    std::uint16_t anchorY = 0;
+    std::uint16_t left = 0;
+    std::uint16_t top = 0;
+    std::uint16_t right = 0;
+    std::uint16_t bottom = 0;
+    std::int64_t dx = 0;
+    std::int64_t dy = 0;
+
+    template <typename V, typename Self>
+    static void visit(V& v, Self& m)
+    {
+        v.u16("videoSession", m.videoSession);
+        v.u8Range("operation", m.operation, 0, 2);
+        v.u16("anchorX", m.anchorX);
+        v.u16("anchorY", m.anchorY);
+        v.u16("left", m.left);
+        v.u16("top", m.top);
+        v.u16("right", m.right);
+        v.u16("bottom", m.bottom);
+        v.i64("dx", m.dx);
+        v.i64("dy", m.dy);
+    }
+
+    friend bool operator==(const CameraDelta&, const CameraDelta&) = default;
 };
 
 struct Key {

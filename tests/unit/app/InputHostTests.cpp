@@ -61,6 +61,13 @@ public:
     std::vector<protocol::Scroll> scrolls;
     std::vector<protocol::TouchFrame> frames;
     std::vector<protocol::Key> keys;
+    bool supportsCamera() const override { return true; }
+    bool sendCamera(const protocol::CameraDelta& delta) override
+    {
+        deltas.push_back(delta);
+        return true;
+    }
+    std::vector<protocol::CameraDelta> deltas;
     int refusals = 0;
 };
 
@@ -2157,4 +2164,66 @@ TEST_CASE("R12: a key or a piece of text for a phone with no input lane still re
     host.forwardKeyToFollowers(channel, back);
     host.forwardTextToFollowers(channel, "no");
     CHECK(origins == std::vector<InputOrigin>{InputOrigin::UserKey, InputOrigin::UserText});
+}
+
+TEST_CASE("a negotiated Android camera survives profile activation and releases on a sink switch")
+{
+    LimitSink replacement;
+    Rig rig;
+    rig.host.setActive(true, 0us);
+    rig.host.setCameraLock(input::Switch::On, 0us);
+    rig.channel->setAndroidCamera(true);
+    rig.host.mouse({.dx = 5, .dy = -2}, 1000us);
+    REQUIRE(rig.sink.deltas.size() == 1);
+    CHECK(rig.sink.deltas.front().videoSession == 7);
+    CHECK(rig.sink.deltas.front().dx > 0);
+    CHECK(rig.sink.deltas.front().dy < 0);
+    CHECK(rig.sink.frames.empty());
+    rig.host.key(kSpace, 2000us);
+    REQUIRE(rig.sink.frames.size() == 1);
+    CHECK(rig.sink.frames[0].points[0].pointerId < 22);
+    rig.channel->attach(replacement);
+    REQUIRE(rig.sink.deltas.size() == 2);
+    CHECK(rig.sink.deltas.back().operation == 2);
+    CHECK_FALSE(rig.channel->androidCamera());
+    rig.host.mouse({.dx = 2}, 3000us);
+    rig.host.setActive(false, 4000us);
+}
+
+TEST_CASE("camera motion requires negotiation and a matching display, and detach releases the camera")
+{
+    RecordingSink sink;
+    auto channel = streaming(sink, 7);
+    CHECK_FALSE(channel->sendCamera({.videoSession = 7, .dx = 1}));
+    channel->setAndroidCamera(true);
+    CHECK_FALSE(channel->sendCamera({.videoSession = 8, .dx = 1}));
+    CHECK(channel->sendCamera({.videoSession = 7, .dx = 1}));
+    channel->detach();
+    REQUIRE(sink.deltas.size() == 2);
+    CHECK(sink.deltas.back().operation == 2);
+    CHECK(sink.deltas.back().videoSession == 7);
+}
+
+TEST_CASE("switching camera processing during a locked session releases the previous camera")
+{
+    Rig rig;
+    rig.host.setActive(true, 0us);
+    rig.host.setCameraLock(input::Switch::On, 0us);
+    rig.host.mouse({.dx = 3}, 1000us);
+    REQUIRE_FALSE(rig.sink.frames.empty());
+    CHECK(rig.sink.deltas.empty());
+    rig.channel->setAndroidCamera(true);
+    rig.host.mouse({.dx = 4}, 2000us);
+    REQUIRE(rig.sink.deltas.size() == 1);
+    CHECK(rig.sink.deltas.front().operation == 0);
+    CHECK(rig.sink.frames.back().points[0].action == protocol::TouchAction::Cancel);
+    const auto previousFrames = rig.sink.frames.size();
+    rig.channel->setAndroidCamera(false);
+    rig.host.mouse({.dx = 5}, 3000us);
+    REQUIRE(rig.sink.deltas.size() == 2);
+    CHECK(rig.sink.deltas.back().operation == 2);
+    REQUIRE(rig.sink.frames.size() >= previousFrames + 2);
+    CHECK(rig.sink.frames[previousFrames].points[0].action == protocol::TouchAction::Down);
+    CHECK(rig.sink.frames.back().points[0].action == protocol::TouchAction::Move);
+    rig.host.setActive(false, 4000us);
 }

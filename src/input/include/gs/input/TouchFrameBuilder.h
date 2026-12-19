@@ -21,6 +21,7 @@ public:
     virtual ~TouchFrameSink() = default;
 
     [[nodiscard]] virtual bool trySend(const protocol::TouchFrame& frame) = 0;
+    virtual bool sendCamera(const protocol::CameraDelta&) { return false; }
     virtual void frameWaited(Microseconds) {}
 };
 

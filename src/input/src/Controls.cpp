@@ -325,13 +325,42 @@ void JoystickComponent::moveTo(Vec2 offset, TouchOutput& out)
     out.move(*m_pointer, add(m_landing, {offset.x * m_config.radius.x, offset.y * m_config.radius.y}));
 }
 
+bool CameraComponent::sendDelta(std::uint8_t operation, Vec2 delta)
+{
+    const auto encode = [](double value) {
+        return std::llround(std::clamp(value, -16.0, 16.0) * 4294967296.0);
+    };
+    return m_config.android->sendCamera({.videoSession = m_session,
+                                         .operation = operation,
+                                         .anchorX = fixedCoordinate(m_config.anchor.x),
+                                         .anchorY = fixedCoordinate(m_config.anchor.y),
+                                         .left = fixedCoordinate(low().x),
+                                         .top = fixedCoordinate(low().y),
+                                         .right = fixedCoordinate(high().x),
+                                         .bottom = fixedCoordinate(high().y),
+                                         .dx = encode(delta.x),
+                                         .dy = encode(delta.y)});
+}
+
 void CameraComponent::motion(Slot slot, double dx, double dy, Microseconds now, TouchOutput& out)
 {
     if (slot != Slot::Look) {
         return;
     }
-    m_pending = add(m_pending, {dx * m_config.perCount.x, dy * m_config.perCount.y});
+    const Vec2 delta{dx * m_config.perCount.x, dy * m_config.perCount.y};
     m_lastMotion = now;
+    if (m_config.android && !out.routed()) {
+        if (m_remote && m_session != out.session()) {
+            reset(out);
+        }
+        m_session = out.session();
+        if (!isZero(delta) && sendDelta(0, delta)) {
+            m_remote = true;
+            m_recenterPending = m_config.idleRecenter.count() > 0;
+        }
+        return;
+    }
+    m_pending = add(m_pending, delta);
     switch (m_phase) {
     case Phase::Idle:
         m_pointer = out.down(m_config.anchor);
@@ -375,6 +404,10 @@ void CameraComponent::axis(Slot slot, Vec2 value, Microseconds now, TouchOutput&
 
 void CameraComponent::tick(Microseconds now, TouchOutput& out)
 {
+    if (m_recenterPending && now - m_lastMotion >= m_config.idleRecenter) {
+        sendDelta(1, {});
+        m_recenterPending = false;
+    }
     if (m_stepAt && now >= *m_stepAt) {
         const double seconds = static_cast<double>((now - m_lastStep).count()) / 1'000'000.0;
         m_lastStep = now;
@@ -422,6 +455,9 @@ std::optional<Microseconds> CameraComponent::nextDeadline() const noexcept
 
 std::optional<Microseconds> CameraComponent::phaseDeadline() const noexcept
 {
+    if (m_recenterPending) {
+        return m_lastMotion + m_config.idleRecenter;
+    }
     switch (m_phase) {
     case Phase::Landed:
     case Phase::HandingOff:
@@ -439,6 +475,11 @@ std::optional<Microseconds> CameraComponent::phaseDeadline() const noexcept
 
 void CameraComponent::reset(TouchOutput& out)
 {
+    if (m_remote) {
+        sendDelta(2, {});
+        m_remote = false;
+        m_recenterPending = false;
+    }
     if (m_pointer) {
         out.cancel(*m_pointer, m_at);
         m_pointer.reset();

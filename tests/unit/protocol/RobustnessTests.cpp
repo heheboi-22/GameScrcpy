@@ -134,7 +134,7 @@ TEST_CASE("the encoder refuses to produce frames the decoder would reject")
     }
     SUBCASE("reserved capability bits")
     {
-        const auto result = encodeFrame(Welcome{.capabilities = 1U << 16U});
+        const auto result = encodeFrame(Welcome{.capabilities = 1U << 17U});
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error() == EncodeError::ValueOutOfRange);
     }
@@ -340,7 +340,7 @@ TEST_CASE("R12: storage carries the internal volume and the SD card, each kind a
     CHECK_FALSE(allowed(FrameContext::Bulk, MessageType::RequestStorage));
     CHECK_EQ(Welcome::kStorage, 1U << 15);
     CHECK((Welcome::kCapabilityMask & Welcome::kStorage) != 0U);
-    CHECK_EQ(Welcome::kCapabilityMask, 0xFFFFU);
+    CHECK_EQ(Welcome::kCapabilityMask, 0x1FFFFU);
 
     RequestStorage request;
     request.requestId = 5;

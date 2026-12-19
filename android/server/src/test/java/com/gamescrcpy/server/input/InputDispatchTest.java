@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.gamescrcpy.protocol.Enums.KeyAction;
 import com.gamescrcpy.protocol.Messages.BackOrScreenOn;
+import com.gamescrcpy.protocol.Messages.CameraDelta;
 import com.gamescrcpy.protocol.Messages.Key;
 import com.gamescrcpy.protocol.Messages.Scroll;
 import com.gamescrcpy.protocol.Messages.Text;
@@ -18,6 +19,11 @@ class InputDispatchTest {
 
     private static final class Phone implements InputDispatch.Target {
         final List<String> calls = new ArrayList<>();
+
+        @Override
+        public void camera(CameraDelta delta) {
+            calls.add("camera");
+        }
 
         @Override
         public void touch(TouchFrame frame) {
@@ -70,6 +76,7 @@ class InputDispatchTest {
         final Key key = new Key();
         key.action = KeyAction.DOWN;
         input.touch(new TouchFrame());
+        input.camera(new CameraDelta());
         input.key(key);
         input.text(new Text());
         input.scroll(new Scroll());
@@ -98,6 +105,7 @@ class InputDispatchTest {
 
         input.connected();
         input.touch(new TouchFrame());
+        input.camera(new CameraDelta());
         final Key key = new Key();
         key.action = KeyAction.DOWN;
         input.key(key);
@@ -106,7 +114,7 @@ class InputDispatchTest {
         input.backOrScreenOn(new BackOrScreenOn());
         input.releaseAll();
 
-        assertEquals(List.of("touch", "key", "text", "scroll", "back", "release"), phone.calls);
+        assertEquals(List.of("touch", "camera", "key", "text", "scroll", "back", "release"), phone.calls);
         assertTrue(problems.isEmpty());
     }
 }

@@ -82,6 +82,11 @@ ControlChannel::TouchWait ControlChannel::takeTouchWait() noexcept
     return wait;
 }
 
+bool SessionControlSink::sendCamera(const protocol::CameraDelta& delta)
+{
+    return m_session.send(delta);
+}
+
 bool SessionControlSink::send(const protocol::TouchFrame& frame)
 {
     return m_session.send(frame);
@@ -130,15 +135,22 @@ bool SessionControlSink::padDestroy(const protocol::UhidDestroy& destroy)
 void ControlChannel::attach(ControlSink& sink)
 {
     ControlSink* replaced = nullptr;
+    std::optional<std::uint16_t> retire;
     std::chrono::microseconds limit{};
     {
         std::unique_lock lock(m_mutex);
         m_sendersDone.wait(lock, [this] { return m_senders == 0; });
         replaced = std::exchange(m_sink, &sink);
+        if (m_androidCamera && m_screen && replaced && replaced->supportsCamera()) {
+            retire = m_screen->videoSession;
+        }
         limit = touchWaitLimit();
         ++m_senders;
     }
     if (replaced != nullptr && replaced != &sink) {
+        if (retire) {
+            replaced->sendCamera({.videoSession = *retire, .operation = 2});
+        }
         replaced->detached();
     }
     if (replaced != &sink) {
@@ -152,14 +164,22 @@ void ControlChannel::attach(ControlSink& sink)
 void ControlChannel::detach()
 {
     ControlSink* sink = nullptr;
+    std::optional<std::uint16_t> retire;
     {
         std::unique_lock lock(m_mutex);
         sink = std::exchange(m_sink, nullptr);
+        if (m_androidCamera && m_screen && sink && sink->supportsCamera()) {
+            retire = m_screen->videoSession;
+            m_sendersDone.wait(lock, [this] { return m_senders == 0; });
+        }
         if (sink != nullptr) {
             ++m_senders;
         }
     }
     if (sink != nullptr) {
+        if (retire) {
+            sink->sendCamera({.videoSession = *retire, .operation = 2});
+        }
         sink->detached();
         giveBackSink();
     }
@@ -268,6 +288,44 @@ int ControlChannel::touchRateHz() const
     return m_touchRateHz;
 }
 
+void ControlChannel::setAndroidCamera(bool enabled)
+{
+    {
+        const std::scoped_lock lock(m_mutex);
+        if (m_androidCamera == enabled) {
+            return;
+        }
+        m_androidCamera = enabled;
+    }
+    changed();
+}
+
+bool ControlChannel::androidCamera() const
+{
+    const std::scoped_lock lock(m_mutex);
+    return m_androidCamera && m_inputAllowed && !m_operations && m_sink && m_sink->supportsCamera();
+}
+
+bool ControlChannel::sendCamera(const protocol::CameraDelta& delta)
+{
+    ControlSink* sink = nullptr;
+    {
+        const std::scoped_lock lock(m_mutex);
+        if (!m_sink || !m_inputAllowed || !m_sink->supportsCamera()) {
+            return false;
+        }
+        if (delta.operation != 2 && (!m_androidCamera || m_operations || !m_screen ||
+                                     delta.videoSession != m_screen->videoSession)) {
+            return false;
+        }
+        sink = m_sink;
+        ++m_senders;
+    }
+    const bool sent = sink->sendCamera(delta);
+    giveBackSink();
+    return sent;
+}
+
 void ControlChannel::setInputAllowed(bool allowed)
 {
     {
@@ -319,7 +377,11 @@ void ControlChannel::setScreenObserver(ScreenObserver observer)
 void ControlChannel::setOperationObserver(std::shared_ptr<OperationObserver> observer)
 {
     const std::scoped_lock lock(m_mutex);
+    const bool toggled = static_cast<bool>(m_operations) != static_cast<bool>(observer);
     m_operations = std::move(observer);
+    if (toggled && m_androidCamera) {
+        changed();
+    }
 }
 
 bool ControlChannel::send(const protocol::TouchFrame& frame)

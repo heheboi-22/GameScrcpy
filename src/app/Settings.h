@@ -646,6 +646,7 @@ struct Touch {
     std::string extension;
     std::string device;
     std::int32_t rateHz = 0;
+    bool androidCamera = false;
 
     template <typename V, typename Self>
     static void visit(V& v, Self& m)
@@ -667,6 +668,13 @@ struct Touch {
                 .description = GS_TRANSLATE_NOOP("Settings", "Applies the next time the phone connects."),
                 .keywords = GS_TRANSLATE_NOOP("Settings", "touch device serial usb hid bluetooth box port"),
                 .scope = Scope::Device});
+        v.boolean("androidCamera", m.androidCamera,
+                  {.title = GS_TRANSLATE_NOOP("Settings", "Process mouse camera movement on Android"),
+                   .description = GS_TRANSLATE_NOOP("Settings", "Experimental. Uses normal touch injection and bypasses "
+                                                                "the touch send rate for camera movement."),
+                   .keywords = GS_TRANSLATE_NOOP("Settings", "mouse camera android native delta latency aim"),
+                   .scope = Scope::Device,
+                   .live = true});
         v.integer("rateHz", m.rateHz, 0, 1000,
                   {.title = GS_TRANSLATE_NOOP("Settings", "Touch send rate"),
                    .description = GS_TRANSLATE_NOOP("Settings", "Automatic is twice the screen's refresh rate."),

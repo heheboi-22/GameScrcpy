@@ -26,7 +26,7 @@ namespace gs::protocol {
 
 using ToServerMessage = std::variant<
     ClientHello, ChannelOpen,
-    TouchFrame, Key, Text, Scroll, BackOrScreenOn, UhidCreate, UhidInput, UhidDestroy, UhidFeature,
+    TouchFrame, CameraDelta, Key, Text, Scroll, BackOrScreenOn, UhidCreate, UhidInput, UhidDestroy, UhidFeature,
     ConfigureVideo, SetVideoBitrate, SetMaxFps, RequestKeyFrame, SetVideoPaused, ConfigureAudio,
     SetVideoPriority, RestartVideo, ResizeDisplay,
     SetClipboard, GetClipboard, SetDisplayPower, SetOrientation, StartApp, SystemPanel,

@@ -8,6 +8,7 @@ import com.gamescrcpy.protocol.Enums.NoticeLevel;
 import com.gamescrcpy.protocol.Enums.NoticeTopic;
 import com.gamescrcpy.protocol.Message;
 import com.gamescrcpy.protocol.Messages.BackOrScreenOn;
+import com.gamescrcpy.protocol.Messages.CameraDelta;
 import com.gamescrcpy.protocol.Messages.ConfigureAudio;
 import com.gamescrcpy.protocol.Messages.ConfigureVideo;
 import com.gamescrcpy.protocol.Messages.DisplayChanged;
@@ -383,6 +384,8 @@ final class ServerSessionHandler implements SessionServer.SessionHandler {
     public void handle(Message message, FrameEndpoint channel) {
         if (message instanceof TouchFrame touch) {
             input.touch(touch);
+        } else if (message instanceof CameraDelta delta) {
+            input.camera(delta);
         } else if (message instanceof Key key) {
             input.key(key);
         } else if (message instanceof Text text) {

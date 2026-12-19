@@ -1282,6 +1282,11 @@ Item {
                         }
                     }
 
+                    SwitchSetting {
+                        objectName: "androidCameraSwitch"
+                        path: "touch.androidCamera"
+                    }
+
                     SliderSetting {
                         objectName: "touchRate"
                         path: "touch.rateHz"

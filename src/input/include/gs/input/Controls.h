@@ -69,6 +69,8 @@ public:
     void move(std::uint8_t pointer, Vec2 position);
     void up(std::uint8_t pointer, Vec2 position);
     void cancel(std::uint8_t pointer, Vec2 position);
+    [[nodiscard]] std::uint16_t session() const noexcept { return m_frames.videoSession(); }
+    [[nodiscard]] bool routed() const noexcept { return m_route != nullptr; }
 
 private:
     void reportStarved();
@@ -178,6 +180,7 @@ struct CameraConfig {
     Microseconds idleRecenter{1'000'000};
     Microseconds frame{16'667};
     bool wholePicture = false;
+    TouchFrameSink* android = nullptr;
 };
 
 class CameraComponent
@@ -194,7 +197,7 @@ public:
     [[nodiscard]] std::optional<Microseconds> nextDeadline() const noexcept;
     void reset(TouchOutput& out);
     void retune(const CameraComponent& other) noexcept { m_config = other.m_config; }
-    [[nodiscard]] bool touching() const noexcept { return m_pointer.has_value() || m_retiring.has_value(); }
+    [[nodiscard]] bool touching() const noexcept { return m_remote || m_pointer.has_value() || m_retiring.has_value(); }
 
 private:
     enum class Phase : std::uint8_t {
@@ -211,6 +214,10 @@ private:
     [[nodiscard]] Vec2 high() const noexcept;
     [[nodiscard]] std::optional<Microseconds> phaseDeadline() const noexcept;
 
+    bool sendDelta(std::uint8_t operation, Vec2 delta);
+    bool m_remote = false;
+    bool m_recenterPending = false;
+    std::uint16_t m_session = 0;
     CameraConfig m_config;
     Phase m_phase = Phase::Idle;
     std::optional<std::uint8_t> m_pointer;

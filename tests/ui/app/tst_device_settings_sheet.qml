@@ -33,6 +33,7 @@ Item {
             SettingsCatalog.query = ""
             SettingsCatalog.hits = ({})
             SettingsCatalog.entries = ({
+                "touch.androidCamera": { title: "Camera", description: "", defaultValue: false, perDevice: true },
                 "touch.method": { title: "Touch method", description: "",
                                   choices: ["inject", "uhid", "aoa", "none"], defaultValue: "inject",
                                   perDevice: true }
@@ -63,6 +64,14 @@ Item {
             test.sheet.destroy()
             test.sheet = null
             test.touchMethod = null
+        }
+
+        function test_androidCameraOnlyChangesThisPhone() {
+            const setting = findChild(test.sheet, "phoneAndroidCamera")
+            verify(setting !== null)
+            verify(setting.commit(true))
+            compare(AppSettings.deviceValues["aid:1/touch.androidCamera"], true)
+            compare(AppSettings.globalWrites, 0)
         }
 
         function test_R12_thePhoneSheetConfirmsAoaLikeTheSettingsPage() {

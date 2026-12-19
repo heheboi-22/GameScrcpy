@@ -8,6 +8,7 @@ public enum MessageType {
     CLIENT_HELLO(0x0002, "ClientHello", Messages.ClientHello::new),
     CHANNEL_OPEN(0x0005, "ChannelOpen", Messages.ChannelOpen::new),
 
+    CAMERA_DELTA(0x0106, "CameraDelta", Messages.CameraDelta::new),
     TOUCH_FRAME(0x0101, "TouchFrame", Messages.TouchFrame::new),
     KEY(0x0102, "Key", Messages.Key::new),
     TEXT(0x0103, "Text", Messages.Text::new),

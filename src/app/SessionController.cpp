@@ -225,6 +225,21 @@ public:
             return;
         }
         m_controller.m_metrics.heartbeat(heartbeat);
+        if (m_traceCamera) {
+            const double rtt = heartbeat.roundTrip.count() / 1000.0;
+            const double difference = rtt - m_meanRtt;
+            m_meanRtt += difference / ++m_probeCount;
+            m_rttSquares += difference * (rtt - m_meanRtt);
+            m_queuePeak = std::max(m_queuePeak, heartbeat.sendDelay);
+            if (m_probeCount == 32) {
+                qInfo("control: 32 probes, mean RTT %.2f ms, RTT stddev %.2f ms, peak send queue %.2f ms",
+                      m_meanRtt, std::sqrt(m_rttSquares / m_probeCount), m_queuePeak.count() / 1000.0);
+                m_probeCount = 0;
+                m_meanRtt = 0;
+                m_rttSquares = 0;
+                m_queuePeak = {};
+            }
+        }
     }
 
     [[nodiscard]] media::AudioStats audioStats() const { return m_audio.stats(); }
@@ -435,6 +450,7 @@ public:
                 return;
             }
             controller->m_capabilities = capabilities;
+            controller->setAndroidCamera(controller->m_androidCamera);
             controller->m_channel->setInputAllowed((capabilities & protocol::Welcome::kInput) != 0);
             controller->updatePadLink();
             controller->m_clipboardShared =
@@ -774,6 +790,11 @@ private:
     SessionController& m_controller;
     std::recursive_mutex m_gate;
     std::atomic<std::uint64_t> m_generation{0};
+    const bool m_traceCamera = qEnvironmentVariableIntValue("GS_CAMERA_STATS") == 1;
+    int m_probeCount = 0;
+    double m_meanRtt = 0;
+    double m_rttSquares = 0;
+    std::chrono::microseconds m_queuePeak{};
     bool m_attached = true;
     std::unique_ptr<media::VideoDecoder> m_decoder;
     std::unique_ptr<media::Thumbnailer> m_thumbnailer;
@@ -1401,6 +1422,7 @@ void SessionController::start(session::TransportChoice transport, const settings
               static_cast<unsigned>(kControlOnlyMaxFps));
     }
     m_controlSink = std::make_unique<SessionControlSink>(*m_session);
+    m_androidCamera = settings.touch.androidCamera;
     m_channel->setTouchRateHz(settings.touch.rateHz);
     m_channel->setInputAllowed(false);
     m_touchBackend = touchBackendOf(backendOf(settings.touch.method), m_forcedTouch);
@@ -1652,6 +1674,13 @@ void SessionController::setOrientation(protocol::OrientationMode mode)
     }
     m_orientation = mode;
     sendOrientation();
+}
+
+void SessionController::setAndroidCamera(bool enabled)
+{
+    m_androidCamera = enabled;
+    constexpr auto required = protocol::Welcome::kInput | protocol::Welcome::kCameraDelta;
+    m_channel->setAndroidCamera(enabled && (m_capabilities & required) == required);
 }
 
 void SessionController::setVideoPriority(protocol::VideoPriority priority)

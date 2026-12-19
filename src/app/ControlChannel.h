@@ -51,6 +51,8 @@ class ControlSink
 {
 public:
     virtual ~ControlSink() = default;
+    virtual bool supportsCamera() const { return false; }
+    virtual bool sendCamera(const protocol::CameraDelta&) { return false; }
 
     [[nodiscard]] virtual bool send(const protocol::TouchFrame& frame) = 0;
     [[nodiscard]] virtual bool send(const protocol::Key& key) = 0;
@@ -74,6 +76,8 @@ public:
     {
     }
 
+    bool supportsCamera() const override { return true; }
+    bool sendCamera(const protocol::CameraDelta& delta) override;
     [[nodiscard]] bool send(const protocol::TouchFrame& frame) override;
     [[nodiscard]] bool send(const protocol::Key& key) override;
     [[nodiscard]] bool send(const protocol::Scroll& scroll) override;
@@ -143,6 +147,9 @@ public:
     void setTouchRateHz(int hz);
 
     void setInputAllowed(bool allowed);
+    void setAndroidCamera(bool enabled);
+    [[nodiscard]] bool androidCamera() const;
+    bool sendCamera(const protocol::CameraDelta& delta);
     [[nodiscard]] bool inputAllowed() const;
 
     [[nodiscard]] std::optional<InputScreen> screen() const;
@@ -194,6 +201,7 @@ private:
     std::optional<InputScreen> m_screen;
     double m_refreshHz = 60.0;
     int m_touchRateHz = 0;
+    bool m_androidCamera = false;
     bool m_inputAllowed = true;
     std::atomic<std::uint64_t> m_revision{1};
     std::atomic<std::uint64_t> m_pacing{1};

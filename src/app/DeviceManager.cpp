@@ -10972,6 +10972,7 @@ void DeviceManager::applyLiveSettingsNow()
         const settings::Settings effective = m_settings.effective(row.deviceId.toStdString());
         syncTouchRate(row);
         if (row.controller != nullptr) {
+            row.controller->setAndroidCamera(effective.touch.androidCamera);
             row.controller->setVideoPriority(effective.video.priority);
             row.controller->setShowTouches(effective.display.showTouches);
             row.controller->setAudioDelay(std::chrono::milliseconds(effective.audio.delayMs));

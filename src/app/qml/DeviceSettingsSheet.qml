@@ -181,6 +181,13 @@ SettingsSheet {
             }
         }
 
+        SwitchSetting {
+            objectName: "phoneAndroidCamera"
+            path: "touch.androidCamera"
+            scopeDevice: sheet.deviceId
+            searched: false
+        }
+
         SettingsRow {
             objectName: "phoneTransport"
             width: parent.width

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.gamescrcpy.protocol.Constants;
 import com.gamescrcpy.protocol.Enums.KeyAction;
 import com.gamescrcpy.protocol.Messages.BackOrScreenOn;
+import com.gamescrcpy.protocol.Messages.CameraDelta;
 import com.gamescrcpy.protocol.Messages.Key;
 import com.gamescrcpy.protocol.Messages.Scroll;
 import com.gamescrcpy.protocol.Messages.Text;
@@ -19,6 +20,11 @@ class InputCapabilityTest {
 
     private static final class Phone implements InputDispatch.Target {
         final List<String> calls = new ArrayList<>();
+
+        @Override
+        public void camera(CameraDelta delta) {
+            calls.add("camera");
+        }
 
         @Override
         public void touch(TouchFrame frame) {
@@ -63,6 +69,7 @@ class InputCapabilityTest {
         final InputDispatch working = new InputDispatch(new Phone(), "no injector", problems::add);
         assertTrue(working.available());
         assertEquals(Constants.CAPABILITY_INPUT, working.capabilities() & Constants.CAPABILITY_INPUT);
+        assertEquals(Constants.CAPABILITY_CAMERA_DELTA, working.capabilities() & Constants.CAPABILITY_CAMERA_DELTA);
         assertEquals(Constants.CAPABILITY_TEXT, working.capabilities() & Constants.CAPABILITY_TEXT);
     }
 

@@ -531,3 +531,44 @@ TEST_CASE("pinch gestures move two fingers symmetrically and lift both (MAP-016)
     CHECK(released[1] == at(TouchAction::Up, released[1].pointerId, 0.33, 0.3));
     CHECK(rig.pointers.activeCount() == 0);
 }
+
+TEST_CASE("Android camera forwards fractional deltas without local fingers and releases once")
+{
+    struct Sink final : TouchFrameSink {
+        std::vector<gs::protocol::CameraDelta> deltas;
+        bool trySend(const TouchFrame&) override { return false; }
+        bool sendCamera(const gs::protocol::CameraDelta& delta) override
+        {
+            deltas.push_back(delta);
+            return true;
+        }
+    } sink;
+    Rig rig;
+    rig.builder.setVideoSession(7);
+    CameraComponent camera{{.anchor = {0.6, 0.4}, .halfExtent = {0.1, 0.1}, .perCount = {0.001, 0.002},
+                            .idleRecenter = ms(3000), .android = &sink}};
+    camera.motion(Slot::Look, 0.125, -2, ms(1), rig.out);
+    REQUIRE(sink.deltas.size() == 1);
+    const auto delta = sink.deltas.front();
+    CHECK(delta.videoSession == 7);
+    CHECK(delta.operation == 0);
+    CHECK(delta.dx == 536871);
+    CHECK(delta.dy == -17179869);
+    CHECK(delta.anchorX == fx(0.6));
+    CHECK(delta.left == fx(0.5));
+    CHECK(delta.bottom == fx(0.5));
+    CHECK(camera.touching());
+    CHECK(rig.builder.idle());
+    CHECK(camera.nextDeadline() == ms(3001));
+    camera.tick(ms(3001), rig.out);
+    REQUIRE(sink.deltas.size() == 2);
+    CHECK(sink.deltas.back().operation == 1);
+    CHECK_FALSE(camera.nextDeadline());
+    rig.builder.setVideoSession(8);
+    camera.reset(rig.out);
+    camera.reset(rig.out);
+    REQUIRE(sink.deltas.size() == 3);
+    CHECK(sink.deltas.back().operation == 2);
+    CHECK(sink.deltas.back().videoSession == 7);
+    CHECK_FALSE(camera.touching());
+}

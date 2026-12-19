@@ -2,6 +2,7 @@ package com.gamescrcpy.server.input;
 
 import com.gamescrcpy.protocol.Constants;
 import com.gamescrcpy.protocol.Messages.BackOrScreenOn;
+import com.gamescrcpy.protocol.Messages.CameraDelta;
 import com.gamescrcpy.protocol.Messages.Key;
 import com.gamescrcpy.protocol.Messages.Scroll;
 import com.gamescrcpy.protocol.Messages.Text;
@@ -13,6 +14,8 @@ public final class InputDispatch {
 
     public interface Target {
         void touch(TouchFrame frame);
+
+        void camera(CameraDelta delta);
 
         void key(Key message);
 
@@ -41,7 +44,7 @@ public final class InputDispatch {
     }
 
     public long capabilities() {
-        return available() ? Constants.CAPABILITY_INPUT | Constants.CAPABILITY_TEXT : 0;
+        return available() ? Constants.CAPABILITY_INPUT | Constants.CAPABILITY_TEXT | Constants.CAPABILITY_CAMERA_DELTA : 0;
     }
 
     public void connected() {
@@ -52,6 +55,14 @@ public final class InputDispatch {
     public void touch(TouchFrame frame) {
         if (target != null) {
             target.touch(frame);
+        } else {
+            complain();
+        }
+    }
+
+    public void camera(CameraDelta delta) {
+        if (target != null) {
+            target.camera(delta);
         } else {
             complain();
         }

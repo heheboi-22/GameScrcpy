@@ -17961,6 +17961,14 @@
         <source>Key mapping on</source>
         <translation>启用键位</translation>
     </message>
+    <message>
+        <source>Show key hints</source>
+        <translation>显示按键提示</translation>
+    </message>
+    <message>
+        <source>Opacity</source>
+        <translation>不透明度</translation>
+    </message>
     <message numerus="yes">
         <source>More · %n tucked away</source>
         <translation>
@@ -27432,6 +27440,18 @@
     <message>
         <source>touch device serial usb hid bluetooth box port</source>
         <translation>touch device serial usb hid bluetooth box port 触控 设备 串口 蓝牙 盒子 端口</translation>
+    </message>
+    <message>
+        <source>Process mouse camera movement on Android</source>
+        <translation>在 Android 上处理鼠标视角移动</translation>
+    </message>
+    <message>
+        <source>Experimental. Uses normal touch injection and bypasses the touch send rate for camera movement.</source>
+        <translation>实验功能。使用普通触控注入时，鼠标视角移动不受触控发送频率限制。</translation>
+    </message>
+    <message>
+        <source>mouse camera android native delta latency aim</source>
+        <translation>mouse camera android native delta latency aim 鼠标 视角 安卓 原生 相对位移 延迟 瞄准</translation>
     </message>
     <message>
         <source>Touch send rate</source>
